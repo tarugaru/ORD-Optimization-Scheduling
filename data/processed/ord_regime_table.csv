@@ -1,0 +1,10 @@
+season,regime,days,mean_dep_delay_min,worst_day_delay_min,cancel_rate,deps_per_day,share_of_days
+winter,calm,39,15.809,41.283,0.006,987.282,0.433
+winter,high wind,18,25.447,75.51,0.029,988.444,0.2
+winter,low vis / ceiling,7,13.196,20.517,0.005,997.429,0.078
+winter,snow / freezing,18,38.794,98.181,0.073,921.722,0.2
+winter,thunderstorm,8,49.885,121.008,0.145,1057.25,0.089
+summer,calm,60,19.388,61.382,0.01,1142.717,0.652
+summer,high wind,10,27.018,80.935,0.021,1125.1,0.109
+summer,low vis / ceiling,6,36.843,59.9,0.028,1146.833,0.065
+summer,thunderstorm,16,52.808,98.24,0.128,1129.438,0.174

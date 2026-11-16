@@ -1,0 +1,30 @@
+metric,winter,summer
+ORD legs,176634,209515
+  departures,88327,104766
+  arrivals,88307,104749
+operated legs,169236,201360
+cancelled legs,6649,6996
+  weather (B),5416,5151
+  carrier (A),462,465
+  NAS (C),771,1380
+diverted legs,749,1159
+missing tail (all legs),1484,1556
+  of which cancelled,1484,1556
+non-physical tail,0,0
+missing scheduled elapsed time,0,1
+operated legs missing a delay value,0,0
+legs excluded from chains,1484,1557
+legs in ORD-only chains,175150,207958
+aircraft-days in chains,61852,70454
+distinct tails in chains,4361,3681
+consecutive ORD-leg pairs,170789,204277
+  continuous (prev dest = next origin),147303,176012
+"  usable turn (same airport/day, 0-240 min)",103888,125768
+  arrive ORD -> depart ORD turns,65428,77781
+cancel rate,0.0376,0.0334
+diversion rate,0.0042,0.0055
+missing-tail share,0.0084,0.0074
+excluded-from-chains share,0.0084,0.0074
+continuity,0.8625,0.8616
+legs with no weather row,286,140
+  share of ORD legs,0.0016,0.0007
