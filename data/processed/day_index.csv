@@ -1,0 +1,183 @@
+FlightDate,season,regime,split
+2026-01-01,winter,calm,test
+2026-01-02,winter,calm,train
+2026-01-03,winter,calm,train
+2026-01-04,winter,calm,train
+2026-01-05,winter,calm,train
+2026-01-06,winter,low vis / ceiling,train
+2026-01-07,winter,low vis / ceiling,train
+2026-01-08,winter,thunderstorm,train
+2026-01-09,winter,high wind,train
+2026-01-10,winter,snow / freezing,train
+2026-01-11,winter,calm,train
+2026-01-12,winter,calm,train
+2026-01-13,winter,high wind,train
+2026-01-14,winter,snow / freezing,test
+2026-01-15,winter,calm,train
+2026-01-16,winter,thunderstorm,train
+2026-01-17,winter,snow / freezing,train
+2026-01-18,winter,snow / freezing,train
+2026-01-19,winter,high wind,test
+2026-01-20,winter,calm,test
+2026-01-21,winter,snow / freezing,train
+2026-01-22,winter,high wind,train
+2026-01-23,winter,calm,train
+2026-01-24,winter,snow / freezing,train
+2026-01-25,winter,snow / freezing,test
+2026-01-26,winter,high wind,train
+2026-01-27,winter,high wind,test
+2026-01-28,winter,calm,train
+2026-01-29,winter,calm,train
+2026-01-30,winter,snow / freezing,train
+2026-01-31,winter,snow / freezing,train
+2026-02-01,winter,calm,train
+2026-02-02,winter,snow / freezing,test
+2026-02-03,winter,calm,train
+2026-02-04,winter,calm,test
+2026-02-05,winter,snow / freezing,train
+2026-02-06,winter,high wind,train
+2026-02-07,winter,calm,train
+2026-02-08,winter,calm,test
+2026-02-09,winter,calm,test
+2026-02-10,winter,calm,train
+2026-02-11,winter,calm,train
+2026-02-12,winter,calm,test
+2026-02-13,winter,calm,test
+2026-02-14,winter,calm,train
+2026-02-15,winter,calm,train
+2026-02-16,winter,low vis / ceiling,test
+2026-02-17,winter,high wind,train
+2026-02-18,winter,high wind,train
+2026-02-19,winter,calm,train
+2026-02-20,winter,snow / freezing,train
+2026-02-21,winter,snow / freezing,test
+2026-02-22,winter,snow / freezing,train
+2026-02-23,winter,high wind,test
+2026-02-24,winter,high wind,train
+2026-02-25,winter,calm,train
+2026-02-26,winter,calm,train
+2026-02-27,winter,low vis / ceiling,test
+2026-02-28,winter,high wind,train
+2026-03-01,winter,calm,test
+2026-03-02,winter,calm,train
+2026-03-03,winter,low vis / ceiling,train
+2026-03-04,winter,low vis / ceiling,train
+2026-03-05,winter,low vis / ceiling,train
+2026-03-06,winter,thunderstorm,train
+2026-03-07,winter,high wind,test
+2026-03-08,winter,high wind,test
+2026-03-09,winter,calm,train
+2026-03-10,winter,thunderstorm,train
+2026-03-11,winter,snow / freezing,test
+2026-03-12,winter,calm,train
+2026-03-13,winter,high wind,train
+2026-03-14,winter,snow / freezing,train
+2026-03-15,winter,thunderstorm,test
+2026-03-16,winter,snow / freezing,train
+2026-03-17,winter,calm,train
+2026-03-18,winter,snow / freezing,train
+2026-03-19,winter,calm,train
+2026-03-20,winter,calm,train
+2026-03-21,winter,calm,test
+2026-03-22,winter,high wind,train
+2026-03-23,winter,high wind,train
+2026-03-24,winter,calm,train
+2026-03-25,winter,high wind,train
+2026-03-26,winter,thunderstorm,test
+2026-03-27,winter,calm,train
+2026-03-28,winter,calm,train
+2026-03-29,winter,calm,test
+2026-03-30,winter,thunderstorm,train
+2026-03-31,winter,thunderstorm,train
+2026-06-01,summer,calm,test
+2026-06-02,summer,calm,train
+2026-06-03,summer,calm,test
+2026-06-04,summer,calm,test
+2026-06-05,summer,calm,train
+2026-06-06,summer,thunderstorm,train
+2026-06-07,summer,calm,train
+2026-06-08,summer,calm,train
+2026-06-09,summer,calm,train
+2026-06-10,summer,thunderstorm,train
+2026-06-11,summer,thunderstorm,train
+2026-06-12,summer,high wind,train
+2026-06-13,summer,thunderstorm,test
+2026-06-14,summer,calm,train
+2026-06-15,summer,calm,test
+2026-06-16,summer,high wind,test
+2026-06-17,summer,high wind,train
+2026-06-18,summer,high wind,train
+2026-06-19,summer,calm,train
+2026-06-20,summer,high wind,train
+2026-06-21,summer,calm,train
+2026-06-22,summer,calm,train
+2026-06-23,summer,calm,test
+2026-06-24,summer,thunderstorm,train
+2026-06-25,summer,calm,train
+2026-06-26,summer,calm,test
+2026-06-27,summer,calm,train
+2026-06-28,summer,high wind,test
+2026-06-29,summer,high wind,train
+2026-06-30,summer,high wind,test
+2026-07-01,summer,calm,train
+2026-07-02,summer,thunderstorm,train
+2026-07-03,summer,thunderstorm,test
+2026-07-04,summer,thunderstorm,train
+2026-07-05,summer,low vis / ceiling,test
+2026-07-06,summer,calm,train
+2026-07-07,summer,calm,train
+2026-07-08,summer,calm,train
+2026-07-09,summer,thunderstorm,train
+2026-07-10,summer,calm,train
+2026-07-11,summer,calm,train
+2026-07-12,summer,calm,train
+2026-07-13,summer,calm,test
+2026-07-14,summer,calm,train
+2026-07-15,summer,calm,train
+2026-07-16,summer,low vis / ceiling,train
+2026-07-17,summer,low vis / ceiling,train
+2026-07-18,summer,calm,train
+2026-07-19,summer,calm,train
+2026-07-20,summer,calm,test
+2026-07-21,summer,high wind,train
+2026-07-22,summer,calm,train
+2026-07-23,summer,calm,train
+2026-07-24,summer,calm,train
+2026-07-25,summer,calm,train
+2026-07-26,summer,calm,train
+2026-07-27,summer,thunderstorm,train
+2026-07-28,summer,low vis / ceiling,test
+2026-07-29,summer,calm,test
+2026-07-30,summer,calm,test
+2026-07-31,summer,calm,train
+2026-08-01,summer,high wind,train
+2026-08-02,summer,calm,train
+2026-08-03,summer,calm,test
+2026-08-04,summer,calm,train
+2026-08-05,summer,calm,train
+2026-08-06,summer,calm,train
+2026-08-07,summer,calm,train
+2026-08-08,summer,calm,test
+2026-08-09,summer,thunderstorm,train
+2026-08-10,summer,calm,train
+2026-08-11,summer,thunderstorm,train
+2026-08-12,summer,thunderstorm,train
+2026-08-13,summer,thunderstorm,train
+2026-08-14,summer,calm,train
+2026-08-15,summer,low vis / ceiling,train
+2026-08-16,summer,low vis / ceiling,train
+2026-08-17,summer,calm,train
+2026-08-18,summer,thunderstorm,test
+2026-08-19,summer,calm,train
+2026-08-20,summer,calm,train
+2026-08-21,summer,calm,train
+2026-08-22,summer,calm,train
+2026-08-23,summer,calm,test
+2026-08-24,summer,calm,train
+2026-08-25,summer,calm,train
+2026-08-26,summer,calm,train
+2026-08-27,summer,calm,train
+2026-08-28,summer,calm,test
+2026-08-29,summer,calm,test
+2026-08-30,summer,calm,train
+2026-08-31,summer,thunderstorm,test

@@ -9,7 +9,16 @@ python src/build_ord_data.py        # 1. flights -> ORD files, cleaning flags, a
 python src/build_weather_join.py    # 2. weather flags, regimes, join, regime table
 ```
 
-Run in this order; step 2 reads step 1's output. Needs `pandas` and `pyarrow` (the Anaconda Python has both). Run from anywhere; paths are resolved from the project root. Everything in `data/processed/` is generated and can be deleted and rebuilt (about 30 s).
+Then run these notebooks (Run All; either order). They write the modeling inputs:
+
+```
+notebooks/scenarios_capacity.ipynb  # 3. train/test split, scenario files, weights, hourly capacity
+notebooks/min_turnaround.ipynb      # 4. minimum turnaround by airport and by airport x carrier
+```
+
+Run steps 1 and 2 first; step 2 reads step 1's output, and step 3 reads step 2's. Step 4 only needs `ord_chains.parquet` from step 1. Needs `pandas`, `pyarrow` and `jupyter` (the Anaconda Python has all three). Run from anywhere; paths are resolved from the project root. Everything in `data/processed/` is generated and can be deleted and rebuilt. Steps 1 and 2 take about 30 s; the notebooks take longer (a minute or two each).
+
+The raw flight CSVs and `ord_chains.parquet` are stored with Git LFS. Run `git lfs install` before cloning or pulling.
 
 ## Layout
 
@@ -25,7 +34,9 @@ Run in this order; step 2 reads step 1's output. Needs `pandas` and `pyarrow` (t
 │   └── processed/                      generated outputs (below)
 ├── notebooks/
 │   ├── eda.ipynb                       winter EDA: Southwest chains, ORD deep dive, weather feasibility
-│   └── eda_summer.ipynb                summer vs winter comparison and verdict
+│   ├── eda_summer.ipynb                summer vs winter comparison and verdict
+│   ├── scenarios_capacity.ipynb        train/test split, scenario files, weights, hourly capacity proxy
+│   └── min_turnaround.ipynb            minimum turnaround by airport and carrier (replaces the guessed 25 min)
 └── reports/                            HTML exports of earlier notebook runs (eda, eda_summer, eda_ORD, readme)
 ```
 
@@ -43,6 +54,18 @@ The notebooks find the data from the project root whether you start Jupyter in t
 | `ord_only_chains_wx.parquet` | `ord_only_chains` plus the same weather columns. **Model from this.** |
 | `ord_data_quality.csv` | Data-quality table by season: legs, cancelled (by cause code), diverted, missing tails, legs excluded from chains, chain continuity, usable turnarounds, legs with no weather. |
 | `ord_regime_table.csv` | Days per weather regime by season, with mean departure delay, worst day, cancel rate and share of days. |
+
+### Modeling inputs (written by the notebooks)
+
+| File | Contents |
+|---|---|
+| `day_index.csv` | One row per day (182): `FlightDate`, `season`, `regime`, `split` (train/test). Fixed 25% holdout stratified by season x regime, seed 0 (134 train, 48 test). Every file below depends on it. |
+| `scenarios/{season}_{regime}.parquet` | Nine files, **training days only**. One row per flight touching ORD: flight and chain ids, leg order, tail, carrier, direction, scheduled ORD minute and hour, delays, taxi-out, cancelled/diverted flags, previous leg's arrival delay, scheduled turn. Built from `ord_only_chains_wx`, so legs at other airports are not included. |
+| `scenario_weights.csv` | Default scenario weight per season x regime (share of that season's training days), `n_train_days` and a `thin` flag. The regime-weight sensitivity varies these. |
+| `capacity_by_hourly_regime.csv` | Capacity proxy per season x **hourly** weather condition, from training days only: p95 of realized hourly movements (06:00–21:59) with a bootstrap CI over days, p90, p99, departure and arrival p95, mean throughput, hour count and a `pooled` flag. Use the `cap_*_used` columns. `cap_multiplier` (1.0) is the hook for the capacity-drop sensitivity. |
+| `capacity_profiles.parquet` | Capacity for every day (train and test) and hour 06–21, from that hour's observed weather: `cap_total`, `cap_dep`, `cap_arr`, `wx_regime_hour`, `split`. Values come from training-day estimates only. |
+| `ord_min_turnaround.csv` | Minimum turnaround per airport (334): turn count, p1/p2.5/p5, bootstrap CI, scheduled-turn floor, `min_turn_used` (minutes) and a `fallback` flag. |
+| `ord_min_turnaround_carrier.csv` | Same per airport x operating carrier (1,615 cells), shrunk toward the airport value. Use when the model has carrier on each flight. |
 
 ## Key definitions
 
@@ -72,6 +95,12 @@ A leg enters a chain only if it has a real tail number and a scheduled elapsed t
 
 `wx_regime_hour` applies the rule to each hour. `wx_regime_day` applies the day rule to each calendar day. The day rule is the same as in `eda.ipynb`, so the day counts match the notebooks (winter 39/18/7/18/8 and summer 60/10/6/0/16 for calm / wind / low vis / snow / thunderstorm).
 
+**Train/test split.** Days are split within each season, stratified by day regime (`ceil(25%)` of each cell held out, at least one test day per cell). Scenarios and capacity use training days only. `scenarios_capacity.ipynb` ends with a check that no test day appears in any scenario or capacity input.
+
+**Capacity proxy.** Runway capacity is not observed. It is estimated as the p95 of realized hourly movements (departures plus arrivals, operated flights, actual times, 06:00–21:59 ORD local, zeros included) per season and **hourly** weather condition. It is estimated per hour, not per day, because a day-level regime dilutes the weather effect: a thunderstorm day is stormy for only a few hours. Cells with fewer than 40 hours use the value pooled across both seasons for that condition. Result: thunderstorm hours lose about 18% of p95 capacity (about 149 to 122) and winter snow hours about 11% (145 to 129); low-vis and wind hours barely change.
+
+**Minimum turnaround.** Actual turn is `sched_turn + DepDelay - prev_arr_delay` on `valid_turn` rows (cancelled and diverted legs excluded, turns trimmed to 5–360 min). The minimum is the 2.5th percentile per airport, with a bootstrap CI and shrinkage toward the pooled value (`n / (n + 100)`) for thin airports, clamped to 15–60 min. Median across airports is 27 min (range 19–49). Carrier matters: the median gap between fastest and slowest carrier at an airport is 13 min.
+
 ## Limitations
 
 - **ORD weather only.** Weather at the other end of a flight, or upstream, is not captured. Convective storms near ORD but outside the airport's reports are missed.
@@ -80,4 +109,7 @@ A leg enters a chain only if it has a real tail number and a scheduled elapsed t
 - **Small samples in some cells.** Summer has 6 low-visibility days and winter has 7 and 8 low-visibility and thunderstorm days, so those regime averages are indicative only.
 - **Tail swaps.** BTS records the aircraft that actually flew. Where aircraft were swapped during disruption, chains reflect recovery decisions, not the original plan, and some turnarounds come out zero or negative (excluded by `valid_turn`).
 - **Scheduled arrival times are reconstructed**, not given by BTS.
-- **Assumptions not re-measured:** the 25 min minimum turnaround (`eda.ipynb` only) and the 240 min layover cutoff.
+- **Capacity is a proxy.** It comes from realized throughput, so storm and snow hours also reflect fewer scheduled flights and cancellations, not only reduced runway capacity. Storm estimates are imprecise (35 summer and 12 winter thunderstorm hours, pooled; CIs roughly 100–140). Summer low-vis has only 4 training days and is flagged thin.
+- **Minimum turnaround is an empirical lower tail**, not a guaranteed feasible minimum. BTS has no gate, crew or servicing data. The choice of quantile matters (the mean estimate across the 40 busiest airports is 30 min at p1, 34 at p2.5, 38 at p5), and winter and summer estimates correlate only moderately (0.75).
+- **Scenario files cover ORD legs only.** Delay passed along an aircraft's legs at other airports is in `ord_chains.parquet`, not in the scenario files.
+- **Assumptions not re-measured:** the 240 min layover cutoff. The 25 min minimum turnaround is still used in `eda.ipynb` and `eda_summer.ipynb` for arc counting; the model should use the estimated values instead.

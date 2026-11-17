@@ -1,0 +1,10 @@
+season,regime,n_train_days,thin,weight
+summer,calm,45,False,0.6617647058823529
+summer,high wind,7,False,0.10294117647058823
+summer,low vis / ceiling,4,True,0.058823529411764705
+summer,thunderstorm,12,False,0.17647058823529413
+winter,calm,29,False,0.4393939393939394
+winter,high wind,13,False,0.19696969696969696
+winter,low vis / ceiling,5,False,0.07575757575757576
+winter,snow / freezing,13,False,0.19696969696969696
+winter,thunderstorm,6,False,0.09090909090909091
