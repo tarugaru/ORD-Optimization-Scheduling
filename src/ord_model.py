@@ -40,11 +40,11 @@ class Scenarios:
     p: np.ndarray            # (S,) weights, sum to 1
     e: np.ndarray            # (S, L) own departure delay >= 0, minutes
     g: np.ndarray            # (S, L) en-route delta (actual minus scheduled block), minutes
-    cap_hr: np.ndarray       # (S,) ORD departures per hour that can leave (constant over the day)
+    cap_hr: np.ndarray       # (S,) or (S, 24): ORD departures per hour that can leave (constant, or one value per clock hour)
 
 
 def solve(inst, scen, k=30, W=5, QW=5, B=None, lam=0.25, mu=1.0, rho=None,
-          allow_early=False, fix_baseline=False, time_limit=300):
+          allow_early=False, fix_baseline=False, fix_shifts=None, time_limit=300):
     """Solve the LP. Returns a dict with status, objective and components.
 
     k   shift window (minutes), W shift step, QW queue bin width (minutes).
@@ -55,6 +55,8 @@ def solve(inst, scen, k=30, W=5, QW=5, B=None, lam=0.25, mu=1.0, rho=None,
     mu  weight of queue minutes in the objective
     rho fairness cap: each carrier's average |shift| <= rho * B / (#ORD departures)
     fix_baseline: force s = 0 (original schedule) to get the baseline
+    fix_shifts: array (one shift in minutes per ORD departure, in order of np.flatnonzero(is_ord_dep));
+                evaluates a given plan (shifts are snapped to the nearest option)
     """
     L = len(inst.t)
     S = len(scen.p)
@@ -72,7 +74,11 @@ def solve(inst, scen, k=30, W=5, QW=5, B=None, lam=0.25, mu=1.0, rho=None,
 
     tmax = (np.nanmax(inst.t[J]) if nJ else 0) + k + 1
     T = int(np.ceil(tmax / QW)) + 1                      # number of queue bins
-    cap_bin = np.maximum(scen.cap_hr[:, None] * QW / 60.0, 1.0) * np.ones((S, T))
+    cap_hr = np.asarray(scen.cap_hr, dtype=float)
+    if cap_hr.ndim == 1:
+        cap_hr = np.repeat(cap_hr[:, None], 24, axis=1)
+    hour_of_bin = np.minimum((np.arange(T) * QW) // 60, 23).astype(int)
+    cap_bin = np.maximum(cap_hr[:, hour_of_bin] * QW / 60.0, 1.0)      # (S, T) departures per queue bin
 
     # variable layout: x (assignment), a (|shift|), d (delay per scenario and leg), q (queue)
     X0 = 0
@@ -113,6 +119,14 @@ def solve(inst, scen, k=30, W=5, QW=5, B=None, lam=0.25, mu=1.0, rho=None,
         ub[X0:A0] = 0.0
         for jj in range(nJ):
             lb[xi(jj, b0)] = ub[xi(jj, b0)] = 1.0
+
+    if fix_shifts is not None:
+        fs = np.asarray(fix_shifts, dtype=float)
+        lb[X0:A0] = 0.0
+        ub[X0:A0] = 0.0
+        for jj in range(nJ):
+            bb = int(np.argmin(np.abs(deltas - fs[jj])))
+            lb[xi(jj, bb)] = ub[xi(jj, bb)] = 1.0
 
     # equality: each ORD departure is assigned to exactly one shift option
     er, ec, ev, eb = [], [], [], []
