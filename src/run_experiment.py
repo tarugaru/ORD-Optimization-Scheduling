@@ -266,6 +266,8 @@ def main():
     ap.add_argument("--all", action="store_true", help="use every day of the plan split")
     ap.add_argument("--regime-aware", action="store_true", help="scenarios only from training days with the same regime as the plan day")
     ap.add_argument("--regime-n", type=int, default=9, help="scenario days when --regime-aware")
+    ap.add_argument("--rho", type=float, default=None, help="add-on J: each carrier's average |shift| <= rho * overall budget average (e.g. 1.5)")
+    ap.add_argument("--export-plans", action="store_true", help="write plan files (flight_id, shift_min) for every day and setting to reports/plans/")
     ap.add_argument("--cap-mult", type=float, default=1.0, help="multiply hourly capacity (plan and scoring), e.g. 0.9 or 1.2")
     ap.add_argument("--cap-mult-eval", type=float, default=None, help="multiply capacity only when scoring (plan assumes --cap-mult): tests a wrong capacity assumption")
     a = ap.parse_args()
@@ -296,6 +298,7 @@ def main():
     print(f"{len(plan_days)} plan days from the {a.plan_split} split; scenarios: {mode}")
     rng = np.random.default_rng(a.seed)
     rows = []
+    exp = {}
     for day in plan_days:
         t0 = time.time()
         season, regime, split = info.loc[day, "season"], info.loc[day, "regime"], info.loc[day, "split"]
@@ -320,16 +323,31 @@ def main():
             print(day.date(), "baseline failed"); continue
         for lam in a.lams:
             for b in a.budgets:
-                r = solve(inst, sc, k=a.k, W=W, B=b * nJ, lam=lam)
+                r = solve(inst, sc, k=a.k, W=W, B=b * nJ, lam=lam, rho=a.rho)
                 if not r["success"]:
                     print(day.date(), "lam", lam, "budget", b, "failed:", r["message"]); continue
                 saved = base["delay_min"] - r["delay_min"]
                 # held-out: score the (rounded) plan on the plan day's realized delays
                 ho = None
+                used_s = None
                 for plan_s in (snap(r["s"], W, a.k), np.floor(np.maximum(r["s"], 0) / W) * W):
                     ho = solve(inst, real, k=a.k, W=W, fix_shifts=plan_s)
                     if ho["success"]:
+                        used_s = plan_s
                         break
+                if a.export_plans:
+                    sub = plan.iloc[r["J"]]
+                    fid = (sub["date"].dt.strftime("%Y%m%d") + "_" + sub["carrier"].astype(str) + sub["flightnum"].astype(str)
+                           + "_" + sub["origin"].astype(str) + "_" + sub["dest"].astype(str) + "_"
+                           + sub["crsdep"].fillna(0).astype(int).astype(str).str.zfill(4))
+                    shifts_out = used_s if used_s is not None else snap(r["s"], W, a.k)
+                    exp.setdefault((lam, b), []).append(pd.DataFrame({
+                        "plan_day": day.date(), "flight_id": fid.to_numpy(), "chain_id": sub["chain"].to_numpy(),
+                        "leg_idx": sub["leg"].to_numpy(), "tail": sub["tail"].astype(str).to_numpy(),
+                        "carrier": sub["carrier"].astype(str).to_numpy(), "flightnum": sub["flightnum"].to_numpy(),
+                        "origin": sub["origin"].to_numpy(), "dest": sub["dest"].to_numpy(),
+                        "sched_dep_min": sub["t"].to_numpy(), "shift_min": np.asarray(shifts_out, dtype=float),
+                        "shift_lp": r["s"]}))
                 row = dict(plan_day=day.date(), split=split, season=season, regime=regime, mode=mode, cap_mult=a.cap_mult, cap_mult_eval=cm_eval,
                            ord_deps=nJ, legs=len(plan),
                            n_scen=S, lam=lam, budget_min_per_flight=b,
@@ -352,6 +370,8 @@ def main():
         print(res.round(2).to_string(index=False))
     os.makedirs(os.path.join(a.root, "reports"), exist_ok=True)
     tag = "" if (a.cap_mult == 1.0 and cm_eval == 1.0) else f"_cap{a.cap_mult:g}_eval{cm_eval:g}"
+    if a.rho is not None:
+        tag += f"_rho{a.rho:g}"
     out = os.path.join(a.root, "reports", f"experiment_results_{mode}{tag}.csv")
     res.to_csv(out, index=False)
     if "ho_wgain_pct" in res.columns:
@@ -367,6 +387,22 @@ def main():
         if res["regime"].nunique() > 1 and len(res) > 10:
             print("\nBy weather regime (mean held-out gain %):")
             print(res.groupby(["regime", "lam"])[["ho_wgain_pct", "ho_wgain_pct_strict"]].mean().round(2).to_string())
+    if a.export_plans and exp:
+        pdir = os.path.join(a.root, "reports", "plans")
+        os.makedirs(pdir, exist_ok=True)
+        first = True
+        for (lam, b), frames in sorted(exp.items()):
+            fr = pd.concat(frames, ignore_index=True)
+            dup = int(fr.duplicated(["plan_day", "flight_id"]).sum())
+            if dup:
+                print(f"WARNING: {dup} duplicate flight_id rows; join on (plan_day, chain_id, leg_idx) instead")
+            fname = f"plans_{mode}_lam{lam:g}_B{b:g}{tag}.parquet"
+            fr.to_parquet(os.path.join(pdir, fname))
+            if first:
+                d0 = fr["plan_day"].iloc[0]
+                fr[fr["plan_day"] == d0].to_csv(os.path.join(pdir, "example_plan_one_day.csv"), index=False)
+                first = False
+        print(f"Plan files written to {pdir} ({len(exp)} settings) plus example_plan_one_day.csv")
     print("Capacity:", cap_note)
     print("Saved:", out)
 
