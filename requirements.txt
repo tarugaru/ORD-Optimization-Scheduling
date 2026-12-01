@@ -1,0 +1,7 @@
+# Versions below are the ones used in development (Anaconda base, Python 3.13).
+pandas>=2.2
+numpy>=2.1
+scipy>=1.6        # HiGHS via scipy.optimize.linprog (1.15.3 used)
+pyarrow>=26       # the committed plan files in reports/plans/ were written with 26.0.1; 19.0.0 cannot read them
+matplotlib>=3.10
+jupyter
