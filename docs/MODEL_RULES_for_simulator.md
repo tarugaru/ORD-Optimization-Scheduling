@@ -53,7 +53,11 @@ Worked example: `turn = 40`, `m = 25`, `d_p = 20`, `g_p = 0`, `W_p = 0`, `e_l = 
 | Capacity multiplier | no unit, multiplies `cap_dep`; tested 0.9, 1.0, 1.2 (plan and scoring, or scoring only) |
 | Regime weights | `scenario_weights.csv`; 3 training days per regime and season (15 winter, 12 summer scenarios), each day weighted by regime weight / 3; seed 0 |
 | Fairness cap `rho` (add-on J) | each carrier's average shift <= `rho` x overall average; tested 1.5 |
-| Solve time | about 1 second per solve; 5-12 seconds per plan day when a run covers 8 settings, so a 46-day run takes roughly 5-8 minutes. Dozens of sensitivity runs are feasible. |
+| Shift limit `k` (sensitivity) | 10, 15, 20, 30 minutes (default 30); file names get `_k<k>` |
+| Regime weights (sensitivity) | `default` (team file), `uniform` (equal per regime), `stormy` (thunderstorm and snow x3); file names get `_w<name>` |
+| Minimum day size | days with fewer ORD departures than 70% of the median day are skipped (`--min-share 0` keeps every day); the skipped days are printed |
+| Leave-one-day-out | `--plan-split train`: plan days are training days and the plan day is removed from its own scenario pool. More days per thin regime, but capacity profiles use all training days (small leak), so report these separately from the held-out test results; file names get `_loo-train` |
+| Solve time | about 1 second per solve; 5–12 seconds per plan day when a run covers 8 settings, so a 46-day run takes roughly 5–8 minutes. Dozens of sensitivity runs are feasible. |
 
 ## 7. Plan files
 
