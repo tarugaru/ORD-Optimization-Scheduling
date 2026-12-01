@@ -210,8 +210,22 @@ def scenario_values(plan, legs_by_day, day):
     return np.maximum(e, 0.0), g
 
 
-def pick_scenarios(day_index, weights, season, n_per, rng, regime_only=None, n_regime=9):
+def adjust_weights(weights, how):
+    """Regime-weight sensitivity: default (team file), uniform (each regime equal), stormy (thunderstorm and snow x3)."""
+    w = weights.copy()
+    if how == "uniform":
+        w["weight"] = w.groupby("season")["regime"].transform(lambda x: 1.0 / len(x))
+    elif how == "stormy":
+        mult = w["regime"].str.contains("thunder|snow", case=False).map({True: 3.0, False: 1.0})
+        w["weight"] = w["weight"] * mult
+        w["weight"] = w["weight"] / w.groupby("season")["weight"].transform("sum")
+    return w
+
+
+def pick_scenarios(day_index, weights, season, n_per, rng, regime_only=None, n_regime=9, exclude=None):
     tr = day_index[(day_index["split"] == "train") & (day_index["season"] == season)]
+    if exclude is not None:
+        tr = tr[tr["date"] != exclude]
     if regime_only is not None:
         g = tr[tr["regime"] == regime_only]
         if len(g) > 0:
@@ -230,15 +244,15 @@ def pick_scenarios(day_index, weights, season, n_per, rng, regime_only=None, n_r
     return days, w / w.sum()
 
 
-def pick_all_days(day_index, ord_counts, split):
+def pick_all_days(day_index, ord_counts, split, min_share=0.7):
     d = day_index[day_index["split"] == split]
-    d = d[d["date"].map(ord_counts).fillna(0) >= 0.7 * ord_counts.median()]
+    d = d[d["date"].map(ord_counts).fillna(0) >= min_share * ord_counts.median()]
     return [pd.Timestamp(x) for x in d["date"]]
 
 
-def pick_plan_days(day_index, ord_counts, split, n, seed):
+def pick_plan_days(day_index, ord_counts, split, n, seed, min_share=0.7):
     d = day_index[day_index["split"] == split]
-    d = d[d["date"].map(ord_counts).fillna(0) >= 0.7 * ord_counts.median()]
+    d = d[d["date"].map(ord_counts).fillna(0) >= min_share * ord_counts.median()]
     rng = np.random.default_rng(seed)
     chosen = []
     for r in ["thunderstorm", "snow / freezing", "high wind", "low vis / ceiling", "calm"]:
@@ -266,6 +280,8 @@ def main():
     ap.add_argument("--all", action="store_true", help="use every day of the plan split")
     ap.add_argument("--regime-aware", action="store_true", help="scenarios only from training days with the same regime as the plan day")
     ap.add_argument("--regime-n", type=int, default=9, help="scenario days when --regime-aware")
+    ap.add_argument("--min-share", type=float, default=0.7, help="skip plan days with fewer ORD departures than this share of the median day (0 = keep every day)")
+    ap.add_argument("--regime-weights", default="default", choices=["default", "uniform", "stormy"], help="scenario mix: team weights, equal per regime, or storm-heavy")
     ap.add_argument("--rho", type=float, default=None, help="add-on J: each carrier's average |shift| <= rho * overall budget average (e.g. 1.5)")
     ap.add_argument("--export-plans", action="store_true", help="write plan files (flight_id, shift_min) for every day and setting to reports/plans/")
     ap.add_argument("--cap-mult", type=float, default=1.0, help="multiply hourly capacity (plan and scoring), e.g. 0.9 or 1.2")
@@ -274,7 +290,7 @@ def main():
     W = 5
 
     day_index = load_day_index(a.root)
-    weights = load_weights(a.root)
+    weights = adjust_weights(load_weights(a.root), a.regime_weights)
     raw = load_chains(a.root)
     legs = prep_legs(raw, load_min_turn(a.root))
     cap_by_day, cap_note = load_capacity(a.root)
@@ -291,10 +307,18 @@ def main():
     if a.plan_days:
         plan_days = [pd.Timestamp(x) for x in a.plan_days]
     elif a.all:
-        plan_days = pick_all_days(day_index, ord_counts, a.plan_split)
+        plan_days = pick_all_days(day_index, ord_counts, a.plan_split, a.min_share)
     else:
-        plan_days = pick_plan_days(day_index, ord_counts, a.plan_split, a.n_plan, a.seed)
+        plan_days = pick_plan_days(day_index, ord_counts, a.plan_split, a.n_plan, a.seed, a.min_share)
     mode = "regime-aware" if a.regime_aware else "unconditional"
+    if a.all and not a.plan_days:
+        sd = day_index[day_index["split"] == a.plan_split]
+        cnt = sd["date"].map(ord_counts).fillna(0)
+        thr = a.min_share * ord_counts.median()
+        dropped = sd[cnt < thr].assign(ord_departures=cnt[cnt < thr])
+        if len(dropped):
+            print(f"Skipped {len(dropped)} {a.plan_split} days with fewer than {thr:.0f} ORD departures ({a.min_share:.0%} of the median day, {ord_counts.median():.0f}):")
+            print(dropped[["date", "season", "regime", "ord_departures"]].to_string(index=False))
     print(f"{len(plan_days)} plan days from the {a.plan_split} split; scenarios: {mode}")
     rng = np.random.default_rng(a.seed)
     rows = []
@@ -307,7 +331,7 @@ def main():
         if nJ == 0:
             print(day.date(), "has no ORD departures in chains; skipped"); continue
         sdays, sw = pick_scenarios(day_index, weights, season, a.scen_per_regime, rng,
-                                   regime_only=regime if a.regime_aware else None, n_regime=a.regime_n)
+                                   regime_only=regime if a.regime_aware else None, n_regime=a.regime_n, exclude=day)
         assert all(info.loc[d, "split"] == "train" for d in sdays), "leakage: a non-training day was picked"
         S = len(sdays)
         E = np.zeros((S, len(plan))); G = np.zeros((S, len(plan))); CAP = np.zeros((S, 24))
@@ -348,7 +372,9 @@ def main():
                         "origin": sub["origin"].to_numpy(), "dest": sub["dest"].to_numpy(),
                         "sched_dep_min": sub["t"].to_numpy(), "shift_min": np.asarray(shifts_out, dtype=float),
                         "shift_lp": r["s"]}))
-                row = dict(plan_day=day.date(), split=split, season=season, regime=regime, mode=mode, cap_mult=a.cap_mult, cap_mult_eval=cm_eval,
+                row = dict(plan_day=day.date(), split=split, season=season, regime=regime, mode=mode, k=a.k, regime_weights=a.regime_weights,
+                           min_share=a.min_share,
+                           cap_mult=a.cap_mult, cap_mult_eval=cm_eval,
                            ord_deps=nJ, legs=len(plan),
                            n_scen=S, lam=lam, budget_min_per_flight=b,
                            base_delay_min=base["delay_min"], delay_saved_min=saved, shift_total_min=r["shift_total"],
@@ -372,6 +398,14 @@ def main():
     tag = "" if (a.cap_mult == 1.0 and cm_eval == 1.0) else f"_cap{a.cap_mult:g}_eval{cm_eval:g}"
     if a.rho is not None:
         tag += f"_rho{a.rho:g}"
+    if a.k != 30:
+        tag += f"_k{a.k}"
+    if a.regime_weights != "default":
+        tag += f"_w{a.regime_weights}"
+    if a.plan_split == "train":
+        tag += "_loo-train"
+    if a.min_share != 0.7:
+        tag += f"_ms{a.min_share:g}"
     out = os.path.join(a.root, "reports", f"experiment_results_{mode}{tag}.csv")
     res.to_csv(out, index=False)
     if "ho_wgain_pct" in res.columns:
@@ -385,8 +419,12 @@ def main():
         print("\nHELD-OUT summary (% of baseline delay; plan scored on each day's realized delays):")
         print(sm[["days", "ho_mean", "ho_se", "ho_min", "ho_max", "positive", "strict_mean", "strict_min", "strict_positive"]].round(2).to_string())
         if res["regime"].nunique() > 1 and len(res) > 10:
-            print("\nBy weather regime (mean held-out gain %):")
-            print(res.groupby(["regime", "lam"])[["ho_wgain_pct", "ho_wgain_pct_strict"]].mean().round(2).to_string())
+            gb = res.groupby(["regime", "lam", "budget_min_per_flight"])
+            br = gb.agg(days=("ho_wgain_pct", "size"), gain=("ho_wgain_pct", "mean"), sd=("ho_wgain_pct", "std"),
+                        strict=("ho_wgain_pct_strict", "mean"))
+            br["se"] = br["sd"] / np.sqrt(br["days"])
+            print("\nBy weather regime and budget (held-out gain %, with number of days and standard error):")
+            print(br[["days", "gain", "se", "strict"]].round(2).to_string())
     if a.export_plans and exp:
         pdir = os.path.join(a.root, "reports", "plans")
         os.makedirs(pdir, exist_ok=True)
