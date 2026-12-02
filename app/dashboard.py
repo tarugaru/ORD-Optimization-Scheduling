@@ -2,7 +2,8 @@
 
 Run from the repo root:   streamlit run app/dashboard.py
 
-Read-only mode: this view needs only the saved results in reports/ (no solving, no large data).
+Two views. "Price of slack" is read-only: it needs only the saved results in reports/ (no solving, no large data).
+"Day viewer" (app/day_viewer.py) solves and scores one test day live and needs data/processed/ord_chains.parquet.
 Every number is a held-out score: the plan for each test day is built from training days only and
 scored on that day's realized delays. Results are model-based and an upper bound on coordination gains.
 
@@ -11,6 +12,7 @@ This reproduces the saved ho_wgain_pct (lam 0.5) and ho_wgain_pct_strict (lam 1.
 re-scores the SAME plans; it does not re-optimize them.
 """
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -78,13 +80,24 @@ R = load_results()
 base = R[(R["mode"] == "unconditional") & R["rho"].isna() & (R["regime_weights"] == "default") & (R["split"] == "test")]
 
 # ---------------------------------------------------------------- header
-st.title("Retiming O'Hare departures: the price of slack")
+st.title("Retiming O'Hare departures")
 st.info(
     "**How to read this.** Each plan pushes some ORD departures a few minutes later to cut *unplanned* delay. "
     "These are **held-out, model-based** scores (plans use training days only, scored on each test day's real delays) "
     "and an **upper bound on coordination gains**. The gain depends on **lam**, the cost of a planned minute relative "
     "to an unplanned one, which is an assumption: BTS has no passenger, crew or gate data to measure it."
 )
+
+# ---------------------------------------------------------------- view switch
+view = st.sidebar.radio("View", ["Price of slack", "Day viewer"],
+                        help="Price of slack reads the saved results. Day viewer solves and scores one held-out day live "
+                             "(needs data/processed/ord_chains.parquet).")
+if view == "Day viewer":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import day_viewer
+    day_viewer.render()
+    st.stop()
+st.subheader("Price of slack: held-out results across all test days")
 
 # ---------------------------------------------------------------- sidebar
 st.sidebar.header("Setting")
