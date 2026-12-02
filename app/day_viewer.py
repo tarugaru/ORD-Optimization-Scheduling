@@ -1,6 +1,6 @@
 """Day viewer: solve and score the retiming plan for one held-out test day, live.
 
-Used by app/dashboard.py (View: Day viewer). Needs data/processed/ord_chains.parquet (Git LFS) plus the other
+Core solver and scorer used by app/dashboard.py (coordinator app) and app/analyst_dashboard.py (analyst app, render_analyst). Needs data/processed/ord_chains.parquet (Git LFS) plus the other
 model inputs; the model code is src/ord_model.py and src/run_experiment.py (not modified).
 
 Per-leg delays are rebuilt with a forward pass written from docs/MODEL_RULES_for_simulator.md (section 3 and 4) so the
@@ -82,7 +82,7 @@ def forward_pass(inst, e, g, cap_hr, s_leg, k, mu=1.0):
             w = wait[h0[p]] if isd[p] else 0.0
             slack = (turn[l] + s_leg[l] - s_leg[p]) - m[l]
             d[l] = max(e[l], d[p] + g[p] + w - slack)
-    return dict(d=d, queue_min=mu * QW * q.sum(), total=d.sum() + mu * QW * q.sum())
+    return dict(d=d, q=q, wait=wait, queue_min=mu * QW * q.sum(), total=d.sum() + mu * QW * q.sum())
 
 
 def solve_day(ctx, day, budget, lam, k=30, cap_plan=1.0, cap_eval=1.0, rho=None, regime_aware=False, n_per=3, seed=0):
@@ -139,12 +139,18 @@ def solve_day(ctx, day, budget, lam, k=30, cap_plan=1.0, cap_eval=1.0, rho=None,
         "plan": [fp["d"][isd].sum(), fp["d"][~isd].sum(), fp["queue_min"]]})
     dep_orig = np.bincount(f["hour"], minlength=24)[:24].astype(float)
     dep_new = np.bincount(((f["t"] + f["shift_min"]) // 60).astype(int).clip(0, 23), minlength=24)[:24].astype(float)
+    queue = pd.DataFrame({"minute": np.arange(len(fb["wait"])) * QW, "wait_base": fb["wait"], "wait_plan": fp["wait"]})
+    nb = 24 * 4
+    b_old = np.bincount((f["t"] // 15).astype(int).clip(0, nb - 1), minlength=nb)[:nb].astype(float)
+    b_new = np.bincount(((f["t"] + f["shift_min"]) // 15).astype(int).clip(0, nb - 1), minlength=nb)[:nb].astype(float)
+    bank15 = pd.DataFrame({"minute": np.arange(nb) * 15, "scheduled": b_old, "after_plan": b_new,
+                           "capacity": [cap_real[min((i * 15) // 60, 23)] * 15 / 60 for i in range(nb)]})
     summary = dict(day=str(day.date()), season=season, regime=regime, ord_departures=nJ, n_scen=len(sdays),
                    baseline=base, saved=saved, planned=P, shifted=int((used > 0).sum()),
                    gain=100 * (saved - lam * P) / base, gain_strict=100 * (saved - P) / base,
                    check_base=abs(fb["total"] - base), check_plan=abs(fp["total"] - ho["delay_min"]),
                    base_total_fwd=fb["total"], plan_total_fwd=fp["total"], plan_total_model=ho["delay_min"])
-    return dict(summary=summary, flights=f, parts=parts,
+    return dict(summary=summary, flights=f, parts=parts, bank15=bank15, queue=queue,
                 capacity=pd.DataFrame({"hour": range(24), "scheduled": dep_orig, "after_plan": dep_new, "capacity": cap_real}))
 
 
@@ -154,7 +160,7 @@ def solve_cached(day, budget, lam, k, cap_plan, cap_eval, rho, regime_aware, see
 
 
 # ------------------------------------------------------------------ page
-def render():
+def render_analyst():
     st.subheader("Day viewer: plan and score one held-out test day")
     problem = data_problem()
     if problem:
@@ -248,7 +254,8 @@ def render():
         fig.update_layout(barmode="group", yaxis_title="Unplanned delay (min)", height=320, margin=dict(l=10, r=10, t=10, b=10),
                           legend=dict(orientation="h", y=1.12))
         st.plotly_chart(fig, use_container_width=True)
-        st.caption("Part of the saving lands on the aircraft's later legs at other airports, not only on ORD departures.")
+        st.caption("In the model most of the saving is a shorter ORD departure queue; the rest is the ORD departures' own delay and "
+                   "the aircraft's later legs.")
 
     st.markdown("**Who is moved**")
     car = f.groupby("carrier").agg(departures=("shift_min", "size"), moved=("shift_min", lambda x: int((x > 0).sum())),

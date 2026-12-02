@@ -1,243 +1,294 @@
-"""ORD retiming dashboard: the price of slack.
+"""ORD schedule retiming: the coordinator dashboard.
 
 Run from the repo root:   streamlit run app/dashboard.py
 
-Two views. "Price of slack" is read-only: it needs only the saved results in reports/ (no solving, no large data).
-"Day viewer" (app/day_viewer.py) solves and scores one test day live and needs data/processed/ord_chains.parquet.
-Every number is a held-out score: the plan for each test day is built from training days only and
-scored on that day's realized delays. Results are model-based and an upper bound on coordination gains.
+Three screens, one question each:
+  1. The answer          - does a small, planned retiming of ORD departures pay? (reads reports/, no solving)
+  2. One day, step by step - the schedule, the recommendation (with a plan download), and a replay against what happened
+                            (solves the day live; needs data/processed/ord_chains.parquet, otherwise falls back to saved plans)
+  3. What could go wrong - storm days and a wrong capacity estimate
 
-Scoring at any cost of a planned minute: gain(lam) = 100 * (delay_saved - lam * planned_minutes) / baseline_delay.
-This reproduces the saved ho_wgain_pct (lam 0.5) and ho_wgain_pct_strict (lam 1.0) columns exactly, so the lam slider
-re-scores the SAME plans; it does not re-optimize them.
+Every number is held-out: plans use training days only and are scored on each test day's realized delays. Results are
+model-based and an upper bound on coordination gains. The analyst version with every setting is app/analyst_dashboard.py.
 """
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
 
-ROOT = Path(__file__).resolve().parent.parent
-REPORTS = ROOT / "reports"
-THIN_DAYS = 8                       # regimes with fewer test days are flagged as indicative only
-BLUE, ORANGE, GREY = "#2a6fbb", "#c8553d", "#8a8f98"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import charts as CH  # noqa: E402
+import common as C  # noqa: E402
+import day_viewer as DV  # noqa: E402
 
-st.set_page_config(page_title="ORD retiming: price of slack", layout="wide")
+st.set_page_config(page_title="ORD schedule retiming", layout="wide")
 
+# ------------------------------------------------------------------ header and the three controls
+st.title("Can small schedule changes cut delay at O'Hare?")
+st.markdown(
+    "Moving some ORD departures a few minutes later spreads them out of the busiest minutes at the runway, which shortens the "
+    "departure queue (and gives a little more slack to aircraft). This tool shows what that would have achieved on **held-out days** "
+    "of 2026, and what it costs in planned schedule change.")
 
-# ---------------------------------------------------------------- data
-@st.cache_data
-def load_results():
-    frames = []
-    for f in sorted(REPORTS.glob("experiment_results_*.csv")):
-        d = pd.read_csv(f)
-        name = f.stem[len("experiment_results_"):]
-        d["file"] = name
-        d["rho"] = float(m.group(1)) if (m := re.search(r"_rho([\d.]+)", name)) else np.nan
-        for c, default in (("k", 30), ("cap_mult", 1.0), ("cap_mult_eval", 1.0), ("min_share", 0.7)):
-            d[c] = d[c].fillna(default) if c in d else default
-        d["regime_weights"] = d["regime_weights"].fillna("default") if "regime_weights" in d else "default"
-        frames.append(d)
-    R = pd.concat(frames, ignore_index=True)
-    R = R[R["ho_wgain_pct"].notna()].copy()
-    R["plan_day"] = pd.to_datetime(R["plan_day"])
-    R["saved_pct"] = 100 * R["ho_delay_saved_min"] / R["ho_base_delay_min"]
-    R["planned_per_flight"] = R["ho_shift_total_min"] / R["ord_deps"]
-    return R
+c1, c2 = st.columns(2)
+lam = c1.slider("How costly is a planned minute, compared with an unplanned one?", 0.0, 1.5, 0.5, 0.05,
+                help="0.5 = half as costly (passengers, crews and gates can plan around a published change). "
+                     "1.0 = equally costly. This is an assumption: the data cannot measure it.")
+budget = c2.select_slider("How much schedule change? (average minutes per ORD departure)", [1.0, 2.0, 3.0, 5.0], value=2.0)
 
+# ------------------------------------------------------------------ advanced settings (collapsed)
+R = C.load_results()
+with st.sidebar.expander("Advanced settings", expanded=False):
+    st.caption("Defaults reproduce the headline results.")
+    all48 = st.checkbox("Include the 2 storm days the runner skips (48 days)", value=False, key="all48",
+                        help="The runner skips days with under 70% of the median ORD departures: 2026-01-25 and 2026-03-15.")
+    ms = 0.0 if all48 else 0.7
+    k = st.selectbox("Longest any flight may move (minutes)", C.available_k(R, ms), index=0, key="k")
+    lams_avail = sorted(C.family(R, ms, k, plan_lam=None)["lam"].unique())
+    plan_lam = st.radio("Plans were built assuming a planned minute costs", lams_avail, index=0, horizontal=True, key="plan_lam",
+                        help="The slider above re-scores these same plans. For the live one-day plan this is the cost it is built for.")
+    st.markdown("**Live one-day plan only**")
+    cap_plan = st.select_slider("Capacity the plan assumes (x the estimate)", [0.8, 0.9, 1.0, 1.1, 1.2], value=1.0, key="cap_plan")
+    cap_eval = st.select_slider("Capacity in reality (x the estimate)", [0.8, 0.9, 1.0, 1.1, 1.2], value=1.0, key="cap_eval")
+    fair = st.checkbox("Carrier fairness cap (1.5x)", value=False, key="fair")
+    same_regime = st.checkbox("Plan from days with the same weather", value=False, key="same_regime",
+                              help="A perfect-forecast upper bound; it did not help in the results.")
+    seed = st.selectbox("Scenario draw", list(range(10)), index=0, key="seed",
+                        help="The plan uses 3 sampled training days per regime; another draw gives a slightly different plan.")
 
-def gain_at(df, lam_eval):
-    return 100 * (df["ho_delay_saved_min"] - lam_eval * df["ho_shift_total_min"]) / df["ho_base_delay_min"]
-
-
-@st.cache_data
-def boot_ci(x, n=2000, seed=0):
-    x = np.asarray(x, float)
-    x = x[~np.isnan(x)]
-    if len(x) < 2:
-        return (np.nan, np.nan)
-    m = np.random.default_rng(seed).choice(x, size=(n, len(x)), replace=True).mean(axis=1)
-    return tuple(np.percentile(m, [2.5, 97.5]))
-
-
-def curve(df, lam_eval):
-    """One row per budget: mean daily values, bootstrap CI over days, break-even lam."""
-    rows = []
-    for B, g in df.groupby("budget_min_per_flight"):
-        gain = gain_at(g, lam_eval)
-        lo, hi = boot_ci(gain.to_numpy())
-        rows.append(dict(budget=B, days=g["plan_day"].nunique(), planned=g["planned_per_flight"].mean(),
-                         saved=g["saved_pct"].mean(), gain=gain.mean(), lo=lo, hi=hi,
-                         pos=int((gain > 0).sum()),
-                         breakeven=g["ho_delay_saved_min"].sum() / g["ho_shift_total_min"].sum()))
-    return pd.DataFrame(rows)
+tab1, tab2, tab3 = st.tabs(["1 · The answer", "2 · One day, step by step", "3 · What could go wrong"])
 
 
-R = load_results()
-base = R[(R["mode"] == "unconditional") & R["rho"].isna() & (R["regime_weights"] == "default") & (R["split"] == "test")]
+# ------------------------------------------------------------------ screen 1
+def screen_answer():
+    df = C.family(R, ms, k, (1.0, 1.0), plan_lam)
+    s = C.budget_summary(df, budget, lam)
+    if s is None:
+        st.warning("No saved results for this combination.")
+        return
+    if s["gain"] > 0:
+        st.markdown(
+            f"### At a cost of {lam:g} per planned minute, the plan nets a **{s['gain']:.1f}% cut in unplanned delay**")
+        st.markdown(
+            f"Spending **{s['planned']:.1f} planned minutes per flight** avoids **{s['saved_pct']:.1f}%** of unplanned delay. "
+            f"The net benefit is {s['gain']:.2f}% (95% interval {s['lo']:.2f}% to {s['hi']:.2f}%), positive on "
+            f"**{s['positive']} of {s['days']}** test days.")
+    else:
+        st.markdown(f"### At a cost of {lam:g} per planned minute, the plan **does not pay**")
+        st.markdown(f"It avoids {s['saved_pct']:.1f}% of unplanned delay but spends {s['planned']:.1f} planned minutes per flight, "
+                    f"a net {s['gain']:.2f}% (95% interval {s['lo']:.2f}% to {s['hi']:.2f}%). The break-even cost is {s['breakeven']:.2f}.")
 
-# ---------------------------------------------------------------- header
-st.title("Retiming O'Hare departures")
-st.info(
-    "**How to read this.** Each plan pushes some ORD departures a few minutes later to cut *unplanned* delay. "
-    "These are **held-out, model-based** scores (plans use training days only, scored on each test day's real delays) "
-    "and an **upper bound on coordination gains**. The gain depends on **lam**, the cost of a planned minute relative "
-    "to an unplanned one, which is an assumption: BTS has no passenger, crew or gate data to measure it."
-)
+    plans = C.load_plan_file(plan_lam, budget) if k == 30 else None
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Net gain", f"{s['gain']:.2f}%")
+    m2.metric("Unplanned delay avoided", f"{s['saved_pct']:.2f}%")
+    if plans is not None:
+        moved = plans["shift_min"] > 0
+        m3.metric("Departures moved", f"{100 * moved.mean():.0f}%", help=f"Average move among those: {plans.loc[moved, 'shift_min'].mean():.0f} minutes")
+    else:
+        m3.metric("Planned minutes per flight", f"{s['planned']:.2f}")
+    m4.metric("Break-even cost", f"{s['breakeven']:.2f}",
+              help="Each planned minute avoids about this many unplanned minutes. Above this cost, the plan loses.")
 
-# ---------------------------------------------------------------- view switch
-view = st.sidebar.radio("View", ["Price of slack", "Day viewer"],
-                        help="Price of slack reads the saved results. Day viewer solves and scores one held-out day live "
-                             "(needs data/processed/ord_chains.parquet).")
-if view == "Day viewer":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import day_viewer
-    day_viewer.render()
-    st.stop()
-st.subheader("Price of slack: held-out results across all test days")
+    a, b = st.columns([2, 3])
+    with a:
+        st.markdown("**An average day, in aircraft-minutes**")
+        st.plotly_chart(CH.ledger(s["saved_min_day"], s["planned_min_day"], lam), use_container_width=True)
+        st.caption(f"Baseline: about {s['base_min_day']:,.0f} unplanned aircraft-minutes a day (every leg of the aircraft that touch "
+                   f"ORD, plus the modeled departure queue). At the headline setting most of the saving is a shorter ORD departure "
+                   f"queue (see screen 2), which is a modeled quantity that depends on the capacity estimate.")
+    with b:
+        st.markdown("**How the answer depends on that cost**")
+        lams = np.round(np.arange(0.0, 1.61, 0.05), 2)
+        gains = {B: np.array([C.gain_at(df[df["budget_min_per_flight"] == B], l).mean() for l in lams])
+                 for B in sorted(df["budget_min_per_flight"].unique())}
+        st.plotly_chart(CH.breakeven(dict(lams=lams, gain=gains), lam, budget, s["breakeven"]), use_container_width=True)
+        st.caption(f"Each planned minute avoids about **{s['breakeven']:.2f}** unplanned minutes, so retiming is close to a one-for-one "
+                   f"swap. It pays only while a planned minute costs less than that.")
 
-# ---------------------------------------------------------------- sidebar
-st.sidebar.header("Setting")
-days_choice = st.sidebar.radio(
-    "Test days", ["46 days (skips 2 storm days)", "All 48 days"],
-    help="The runner skips plan days with under 70% of the median ORD departures: 2026-01-25 (snow) and "
-         "2026-03-15 (thunderstorm). All 48 days is available for the default setting only.")
-ms = 0.7 if days_choice.startswith("46") else 0.0
-fam = base[np.isclose(base["min_share"], ms)]
-k_opts = sorted(fam["k"].unique(), reverse=True)
-k = st.sidebar.selectbox("Shift limit k (max minutes a flight moves)", k_opts, index=0)
-fam = fam[fam["k"] == k]
-cap_pairs = sorted({(a, b) for a, b in zip(fam["cap_mult"], fam["cap_mult_eval"])}, key=lambda t: (t[0] != 1.0 or t[1] != 1.0, t))
-cap_label = lambda p: ("Plan and reality agree on capacity" if p == (1.0, 1.0) else
-                       f"Plan assumes {p[0]:g}x capacity, real capacity is {p[1]:g}x")
-cap_by_label = {cap_label(p): p for p in cap_pairs}
-cap = cap_by_label[st.sidebar.selectbox("Capacity case", list(cap_by_label), index=0)]
-fam = fam[(fam["cap_mult"] == cap[0]) & (fam["cap_mult_eval"] == cap[1])]
-plan_lams = sorted(fam["lam"].unique())
-plan_lam = st.sidebar.radio("Plans optimized for lam =", plan_lams, index=0, horizontal=True,
-                            help="The lam used when the plan was built. 0.5 means the plan assumed a planned minute costs half "
-                                 "an unplanned one.")
-df = fam[fam["lam"] == plan_lam]
-lam_eval = st.sidebar.slider("Score at lam =", 0.0, 1.5, 0.5, 0.05,
-                             help="Cost of one planned minute relative to one unplanned minute when SCORING. 1.0 = equally bad. "
-                                  "This re-scores the same plans; it does not rebuild them.")
-budgets = sorted(df["budget_min_per_flight"].unique())
-B_sel = st.sidebar.selectbox("Budget (avg planned min per ORD departure)", budgets,
-                             index=min(1, len(budgets) - 1))
-overlay = st.sidebar.checkbox("Overlay the default setting (k = 30, normal capacity, 46 days, lam 0.5 plans)", value=False)
+    st.markdown("### When does the model add slack?")
+    hp = plans if plans is not None else C.load_plan_file(0.5, 2.0)
+    if hp is None:
+        st.info("The saved plan files could not be read (they need pyarrow 26 or later), so this chart is not shown.")
+    else:
+        st.plotly_chart(CH.slack_heatmap(hp, C.day_index()), use_container_width=True)
+        st.caption("Each column is a test day, each row an hour; darker means the plan moves flights in that hour later by more. "
+                   "The pattern is nearly the same in every weather regime: mostly the morning bank. In practice it is a standing "
+                   "schedule adjustment, not a storm response.")
 
-st.sidebar.caption(f"{df['plan_day'].nunique()} test days in this setting. Source: reports/experiment_results_*.csv")
 
-# ---------------------------------------------------------------- headline metrics
-cv = curve(df, lam_eval)
-sel = cv[cv["budget"] == B_sel].iloc[0]
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric(f"Net gain at lam {lam_eval:g}", f"{sel.gain:.2f}%", help=f"95% interval over days: {sel.lo:.2f}% to {sel.hi:.2f}%")
-c2.metric("Unplanned delay saved", f"{sel.saved:.2f}%", help="Mean of daily percentages of the baseline delay.")
-c3.metric("Planned minutes per flight", f"{sel.planned:.2f}")
-c4.metric("Break-even lam", f"{sel.breakeven:.2f}",
-          help="Unplanned minutes saved per planned minute (pooled over days). Above this cost for a planned minute, the plan loses.")
-c5.metric("Days with a positive gain", f"{int(sel.pos)} of {int(sel.days)}")
-st.caption(f"95% interval for the net gain: {sel.lo:.2f}% to {sel.hi:.2f}% (bootstrap over test days). "
-           f"**Break-even lam {sel.breakeven:.2f}** means each planned minute saves about {sel.breakeven:.2f} unplanned minutes, "
-           f"so the plan only pays while a planned minute costs less than that.")
+# ------------------------------------------------------------------ screen 2
+def to_csv(f, day):
+    out = pd.DataFrame({"date": str(pd.Timestamp(day).date()), "carrier": f["carrier"].astype(str),
+                        "flight": f["carrier"].astype(str) + f["flightnum"].astype(int).astype(str),
+                        "origin": f["origin"], "dest": f["dest"],
+                        "scheduled_time": f["t"].map(C.hhmm), "recommended_time": (f["t"] + f["shift_min"]).map(C.hhmm),
+                        "shift_minutes": f["shift_min"].astype(int), "moved": f["shift_min"] > 0})
+    return out.sort_values(["scheduled_time", "carrier"]).to_csv(index=False).encode()
 
-# ---------------------------------------------------------------- curves
-left, right = st.columns(2)
 
-if overlay:
-    dflt = base[np.isclose(base["min_share"], 0.7) & (base["k"] == 30) & (base["cap_mult"] == 1.0)
-                & (base["cap_mult_eval"] == 1.0) & (base["lam"] == 0.5)]
-    cv0 = curve(dflt, lam_eval)
+def screen_day():
+    problem = DV.data_problem()
+    live = problem is None
+    di = C.day_index()
+    test = di[di["split"] == "test"].sort_values("date")
+    if live:
+        ctx = DV.load_context()
+        counts, min_ops, info = ctx["ord_counts"], ctx["min_ops"], ctx["info"]
+    else:
+        st.info(f"Live planning is not available here ({problem}) so this screen shows the saved plans only: the schedule and "
+                "the recommendation, without the replay. Everything else works.")
 
-with left:
-    st.subheader("Delay saved vs planned minutes")
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=cv["planned"], y=cv["saved"], mode="lines+markers", name="selected",
-                             line=dict(color=BLUE), text=[f"budget {b:g}" for b in cv["budget"]], hovertemplate="%{text}<br>%{x:.2f} planned min/flight<br>%{y:.2f}% saved<extra></extra>"))
-    if overlay:
-        fig.add_trace(go.Scatter(x=cv0["planned"], y=cv0["saved"], mode="lines+markers", name="default",
-                                 line=dict(color=GREY, dash="dot")))
-    fig.update_layout(xaxis_title="Planned minutes per ORD departure", yaxis_title="Unplanned delay saved (% of baseline)",
-                      height=380, margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h", y=1.1))
-    st.plotly_chart(fig, use_container_width=True)
+    def label(row):
+        d = row["date"]
+        txt = f"{d:%a %b %d, %Y} · {row['regime']}"
+        if live and counts.get(d, 0) < min_ops:
+            txt += " · skipped in the 46-day results"
+        return txt
 
-with right:
-    st.subheader(f"Net gain at lam {lam_eval:g}")
-    fig = go.Figure()
-    fig.add_hline(y=0, line_color="black", line_width=1)
-    fig.add_trace(go.Scatter(x=cv["planned"], y=cv["gain"], mode="lines+markers", name="selected", line=dict(color=ORANGE),
-                             error_y=dict(type="data", symmetric=False, array=cv["hi"] - cv["gain"], arrayminus=cv["gain"] - cv["lo"]),
-                             text=[f"budget {b:g}" for b in cv["budget"]],
-                             hovertemplate="%{text}<br>%{x:.2f} planned min/flight<br>%{y:.2f}% net gain<extra></extra>"))
-    if overlay:
-        fig.add_trace(go.Scatter(x=cv0["planned"], y=cv0["gain"], mode="lines+markers", name="default", line=dict(color=GREY, dash="dot")))
-    fig.update_layout(xaxis_title="Planned minutes per ORD departure", yaxis_title="Net gain (% of baseline), 95% interval",
-                      height=380, margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h", y=1.1))
-    st.plotly_chart(fig, use_container_width=True)
+    labels = {label(r): r["date"] for _, r in test.iterrows()}
+    default = next((l for l, d in labels.items() if "thunderstorm" in l and "skipped" not in l), list(labels)[0])
+    day = labels[st.selectbox("Pick a held-out test day", list(labels), index=list(labels).index(default), key="day")]
+    st.caption("A test day was never used to build any plan. The plan below uses only that day's published schedule and delay "
+               "patterns from other days of the same season.")
 
-# ---------------------------------------------------------------- dependence on lam
-st.subheader("How the answer depends on the cost of a planned minute")
-lams = np.round(np.arange(0.0, 1.51, 0.05), 2)
-fig = go.Figure()
-fig.add_hline(y=0, line_color="black", line_width=1)
-for B in budgets:
-    g = df[df["budget_min_per_flight"] == B]
-    fig.add_trace(go.Scatter(x=lams, y=[gain_at(g, l).mean() for l in lams], mode="lines", name=f"budget {B:g}"))
-fig.add_vline(x=lam_eval, line_dash="dot", line_color=GREY)
-fig.update_layout(xaxis_title="Cost of a planned minute relative to an unplanned one (lam)",
-                  yaxis_title="Net gain (% of baseline)", height=360, margin=dict(l=10, r=10, t=10, b=10))
-st.plotly_chart(fig, use_container_width=True)
-st.caption("Each line is one budget; where it crosses zero is that plan's break-even lam. The same plans are re-scored at every lam "
-           "(they were built for lam " + f"{plan_lam:g}" + "). Left of the crossing the plan helps; right of it, the plan costs more than it saves.")
+    if live:
+        res = DV.solve_cached(str(day.date()), budget, plan_lam, k, cap_plan, cap_eval, 1.5 if fair else None, same_regime, seed)
+        s, f = res["summary"], res["flights"]
+    else:
+        p = C.load_plan_file(plan_lam, budget)
+        if p is None:
+            st.warning("No saved plan for this setting, or the plan files cannot be read (they need pyarrow 26 or later).")
+            return
+        p = p[p["plan_day"] == day]
+        f = p.rename(columns={"sched_dep_min": "t"})[["carrier", "flightnum", "origin", "dest", "t", "shift_min"]].copy()
+        f["flightnum"] = f["flightnum"].astype(float)
+        s = None
+    n, moved = len(f), f[f["shift_min"] > 0]
 
-# ---------------------------------------------------------------- by regime
-st.subheader(f"By weather regime (budget {B_sel:g}, lam {lam_eval:g})")
-g = df[df["budget_min_per_flight"] == B_sel].copy()
-g["gain"] = gain_at(g, lam_eval)
-rg = g.groupby("regime").agg(days=("plan_day", "nunique"), gain=("gain", "mean"), saved=("saved_pct", "mean"),
-                              positive=("gain", lambda s: int((s > 0).sum()))).reset_index()
-order = ["calm", "high wind", "low vis / ceiling", "snow / freezing", "thunderstorm"]
-rg["o"] = rg["regime"].map({r: i for i, r in enumerate(order)})
-rg = rg.sort_values("o").drop(columns="o")
-rg["note"] = np.where(rg["days"] < THIN_DAYS, "few days: indicative only", "")
-fig = go.Figure(go.Bar(x=rg["regime"], y=rg["gain"], marker_color=[GREY if d < THIN_DAYS else BLUE for d in rg["days"]],
-                       text=[f"{v:.2f}%<br>{d} days" for v, d in zip(rg["gain"], rg["days"])], textposition="outside"))
-fig.update_layout(yaxis_title="Net gain (% of baseline)", height=340, margin=dict(l=10, r=10, t=10, b=10))
-st.plotly_chart(fig, use_container_width=True)
-st.dataframe(rg.rename(columns={"gain": f"net gain at lam {lam_eval:g} (%)", "saved": "delay saved (%)", "positive": "days positive"}).round(2),
-             hide_index=True, use_container_width=True)
-st.caption(f"Grey bars have fewer than {THIN_DAYS} test days. Thunderstorm days benefit least: retiming cannot recover capacity "
-           "that weather removed.")
+    # ---- step 1
+    st.markdown("## 1 · The schedule as published")
+    if live:
+        b15 = res["bank15"]
+        rush = b15[(b15["minute"] >= 6 * 60) & (b15["minute"] < 22 * 60)]
+        over = int((rush["scheduled"] > rush["capacity"] + 1e-9).sum())
+        over_after = int((rush["after_plan"] > rush["capacity"] + 1e-9).sum())
+        st.plotly_chart(CH.bank_chart(b15), use_container_width=True)
+        st.caption(f"{n:,} ORD departures. **{over} of 64 daytime 15-minute windows** are scheduled above the capacity estimate "
+                   f"(red bars; the estimate is an hourly rate divided by 4). After the plan (blue line) it is {over_after}. "
+                   "The estimate is a proxy from realized hourly departures, not the true runway limit.")
+    else:
+        st.caption(f"{n:,} ORD departures. Hourly capacity comparison needs live planning.")
 
-# ---------------------------------------------------------------- other checks
-with st.expander("Other checks (default setting: budget 2, lam 0.5 plans, 46 days)"):
-    def b2(name):
-        d = R[(R["file"] == name) & (R["lam"] == 0.5) & (R["budget_min_per_flight"] == 2.0)]
-        return d
+    # ---- step 2
+    st.markdown("## 2 · The recommendation")
+    if len(moved) == 0:
+        st.markdown("The plan moves **no flights** on this day at this setting.")
+    else:
+        st.markdown(f"Move **{len(moved):,} of {n:,}** departures ({100 * len(moved) / n:.0f}%), by **{moved['shift_min'].mean():.0f} minutes** "
+                    f"on average: **{int(f['shift_min'].sum()):,} planned minutes** in total.")
+        fig = CH.swim_lanes(f)
+        st.plotly_chart(fig, use_container_width=True)
+        st.caption("Each arrow is one flight, from its scheduled time to the recommended time, grouped by carrier. Hover for the flight.")
+        top = moved.sort_values(["shift_min", "t"], ascending=[False, True]).head(12)
+        top = pd.DataFrame({"flight": top["carrier"].astype(str) + top["flightnum"].astype(int).astype(str), "to": top["dest"],
+                            "scheduled": top["t"].map(C.hhmm), "recommended": (top["t"] + top["shift_min"]).map(C.hhmm),
+                            "move (min)": top["shift_min"].astype(int)})
+        st.markdown("**The biggest moves**")
+        st.dataframe(top, hide_index=True, use_container_width=True)
+    st.download_button("Download the retimed schedule for this day (CSV)", to_csv(f, day),
+                       file_name=f"ord_retiming_plan_{pd.Timestamp(day).date()}.csv", mime="text/csv",
+                       help="Every ORD departure that day with its scheduled time, the recommended time and the move.")
 
-    chk = []
-    for label, name in (("Team regime weights", "unconditional"), ("Equal weights per regime", "unconditional_wuniform"),
-                        ("Storm-heavy weights (thunderstorm and snow x3)", "unconditional_wstormy"),
-                        ("Carrier fairness cap (rho 1.5)", "unconditional_rho1.5")):
-        d = b2(name)
-        if len(d):
-            chk.append(dict(check=label, days=d["plan_day"].nunique(), gain_lam_0_5=d["ho_wgain_pct"].mean(),
-                            equal_cost_view=d["ho_wgain_pct_strict"].mean()))
-    st.dataframe(pd.DataFrame(chk).round(2), hide_index=True, use_container_width=True)
-    loo = R[(R["file"] == "unconditional_loo-train") & (R["lam"] == 0.5) & (R["budget_min_per_flight"] == 2.0)]
-    if len(loo):
-        st.markdown("**Leave-one-day-out on training days** (not a pure held-out test; capacity profiles use all training days):")
-        t = loo.groupby("regime").agg(days=("plan_day", "nunique"), gain_lam_0_5=("ho_wgain_pct", "mean")).round(2).reset_index()
-        st.dataframe(t, hide_index=True, use_container_width=True)
-    ra = R[(R["file"] == "regime-aware") & (R["lam"] == 0.5)]
-    de = R[(R["file"] == "unconditional") & (R["lam"] == 0.5) & (R["budget_min_per_flight"] == 5.0)]
-    if len(ra) and len(de):
-        st.markdown(f"**Regime-aware planning** (perfect knowledge of the regime), budget 5, lam 0.5: "
-                    f"{ra['ho_wgain_pct'].mean():.2f}% against {de['ho_wgain_pct'].mean():.2f}% without it.")
+    # ---- step 3
+    if not live:
+        return
+    st.markdown("## 3 · Replay against what actually happened")
+    gain = 100 * (s["saved"] - lam * s["planned"]) / s["baseline"]
+    r1, r2, r3, r4 = st.columns(4)
+    r1.metric("Unplanned delay, no plan", f"{s['baseline']:,.0f} min")
+    r2.metric("With the plan", f"{s['baseline'] - s['saved']:,.0f} min", delta=f"−{s['saved']:,.0f}", delta_color="inverse")
+    r3.metric("Planned minutes spent", f"{s['planned']:,.0f}")
+    r4.metric(f"Net gain at cost {lam:g}", f"{gain:.2f}%")
+    a, b = st.columns([3, 2])
+    pt = res["parts"].assign(saved=lambda d: d["baseline"] - d["plan"])
+    share_q = float(pt.loc[pt["part"] == "ORD departure queue", "saved"].sum() / max(pt["saved"].sum(), 1e-9))
+    with a:
+        st.markdown("**The modeled wait at the runway, with and without the plan**")
+        st.plotly_chart(CH.queue_chart(res["queue"]), use_container_width=True)
+        st.caption("The model treats the runway as a queue: more departures than the capacity estimate in a 5-minute window build a wait. "
+                   "Moving flights out of the crowded minutes shortens it. The wait is modeled, not observed, so it depends on the "
+                   "capacity estimate.")
+    with b:
+        st.markdown("**Where the saving lands**")
+        st.plotly_chart(CH.where_saved(res["parts"]), use_container_width=True)
+        st.caption(f"On this day **{100 * share_q:.0f}%** of the saving is the shorter ORD departure queue. Across the 46 test days at the "
+                   "default setting it averages 83%; the ORD departures' own delay is about 10% and later legs about 7%.")
+    ok = s["check_base"] < 1e-6 * max(s["baseline"], 1) and s["check_plan"] < 1e-6 * max(s["baseline"], 1)
+    st.caption("This is one day with one draw of 3 sampled scenario days per regime, so single-day numbers are noisy "
+               "(try another draw under Advanced settings). The first screen averages over all test days. "
+               + ("The hourly figures match the model's own scorer exactly." if ok else "**Warning: the hourly figures do not match the model's scorer.**"))
 
-st.caption("Model-based results; BTS has no crew, maintenance, gate or passenger data. The model's zero-shift delay is on average "
-           "7.5% below the real delay on the test days. See README.md for the full limitations.")
+
+# ------------------------------------------------------------------ screen 3
+def screen_risks():
+    base_ms0 = C.family(R, 0.0, 30, (1.0, 1.0), plan_lam)
+    df = base_ms0[base_ms0["budget_min_per_flight"] == budget]
+    skipped = sorted(set(base_ms0["plan_day"].dt.strftime("%Y-%m-%d")) - set(C.family(R, 0.7, 30, (1.0, 1.0), plan_lam)["plan_day"].dt.strftime("%Y-%m-%d")))
+    st.markdown("### Every test day")
+    if df.empty:
+        st.info("No saved results for the all-days setting.")
+    else:
+        st.plotly_chart(CH.every_day(df, lam, skipped), use_container_width=True)
+        bad = df.assign(gain=C.gain_at(df, lam))
+        top3 = bad.nlargest(max(len(bad) // 5, 1), "ho_base_delay_min")["gain"].mean()
+        rest = bad.drop(bad.nlargest(max(len(bad) // 5, 1), "ho_base_delay_min").index)["gain"].mean()
+        st.caption(f"All {df['plan_day'].nunique()} test days, including the two storm days the runner skips. The plan helps most on "
+                   f"ordinary days: the 20% of days with the most delay net **{top3:.1f}%** on average, the rest **{rest:.1f}%**. "
+                   "Retiming cannot recover capacity that weather removed.")
+
+    st.markdown("### What if the capacity estimate is wrong?")
+    cases = []
+    for name, cap in (("0.9× (less than estimated)", (1.0, 0.9)), ("1.0× (as estimated)", (1.0, 1.0)), ("1.2× (more than estimated)", (1.0, 1.2))):
+        d = C.family(R, 0.7, 10, cap, 0.5)
+        sm = C.budget_summary(d, budget, lam)
+        if sm:
+            cases.append((name, sm["breakeven"]))
+    if cases:
+        st.plotly_chart(CH.capacity_stress(cases, lam), use_container_width=True)
+        worst = min(cases, key=lambda c: c[1])
+        verdict = (f"At your cost of {lam:g}, the plan still pays in every case." if worst[1] > lam else
+                   f"At your cost of {lam:g}, the plan **loses money if real capacity is {worst[0].split(' ')[0]} the estimate**.")
+        st.caption("These are plans limited to 10-minute moves, scored when real capacity differs from what the plan assumed. "
+                   "If the airport is less congested than assumed, the plan pads for delay that never happens. " + verdict +
+                   " Our capacity estimate can understate real capacity, so the right-hand bar is a real exposure.")
+
+    with st.expander("What this analysis does not cover"):
+        st.markdown(
+            "- **Passengers, crews, gates and airline response.** The unit here is aircraft delay minutes; none of these are in the data, "
+            "and the model assumes airlines hit a retimed schedule.\n"
+            "- **A future schedule.** Plans use each day's actual aircraft rotations and flights that operated, which a real planner would "
+            "only know approximately. The test days are a random sample, not a forward-in-time test.\n"
+            "- **Precise results for rare weather.** Regimes other than calm have 4 to 8 test days.\n"
+            "- **Delay understated.** The model's baseline is on average 7.5% below real delay, and the plan uses 3 sampled training days "
+            "per regime.\n"
+            "- **An upper bound.** The results assume the airlines coordinate fully.")
+
+
+with tab1:
+    screen_answer()
+with tab2:
+    screen_day()
+with tab3:
+    screen_risks()
+
+with st.expander("Terms"):
+    st.markdown(
+        "- **Planned minute:** a minute a departure is moved later in the published schedule.\n"
+        "- **Unplanned delay:** delay beyond the schedule, which passengers and crews cannot plan around.\n"
+        "- **Cost of a planned minute:** how bad a planned minute is relative to an unplanned one (the slider). Retiming only pays if it is cheaper.\n"
+        "- **Break-even cost:** the cost at which the plan stops paying; about the number of unplanned minutes each planned minute avoids.\n"
+        "- **Held-out:** the plan is built without ever seeing the day it is scored on.")
+st.caption("Model-based results on BTS flight data and KORD weather, Jan–Mar and Jun–Aug 2026. An upper bound on coordination gains.")

@@ -38,7 +38,7 @@ Weather and delay (from the EDA notebooks): thunderstorm days average about 50 m
 
 ## What the results mean for scheduling
 
-Retiming helps a little, mostly by moving a minority of morning flights later, and only if a planned minute is cheaper than a surprise one. The figures below describe the headline plan (budget 2, lam 0.5, k = 30, no fairness cap, 46 test days). They were computed from `reports/plans/plans_unconditional_lam0.5_B2.parquet` and `reports/experiment_results_unconditional.csv`; there is no notebook for this breakdown yet.
+Retiming helps a little, mostly by moving a minority of morning flights later so the runway queue is shorter, and only if a planned minute is cheaper than a surprise one. The figures below describe the headline plan (budget 2, lam 0.5, k = 30, no fairness cap, 46 test days). They were computed from `reports/plans/plans_unconditional_lam0.5_B2.parquet` and `reports/experiment_results_unconditional.csv`; there is no notebook for this breakdown yet.
 
 **What the plan does.**
 - It moves **181 of about 1,040 ORD departures per day (17%)** later, by 10 minutes on average among those moved. 54% of the moved flights shift only 5 minutes, and 5% shift the full 30.
@@ -47,7 +47,9 @@ Retiming helps a little, mostly by moving a minority of morning flights later, a
 - Without the fairness cap the shifts fall unevenly across carriers: GoJet (G7) is 7% of departures but takes 14% of the minutes, SkyWest (OO) 20% and 26%, and American 16% and 8%. The cap (rho 1.5) costs almost nothing, so use it.
 
 **How big the benefit is.**
-- It saves about **2,100 minutes of unplanned delay per day** (roughly 35 aircraft-hours) out of a baseline of about 58,600, for about 1,816 planned minutes per day. The baseline counts every leg of the aircraft chains that touch ORD, so part of the benefit lands at other airports.
+- It saves about **2,100 minutes of unplanned delay per day** (roughly 35 aircraft-hours) out of a baseline of about 58,600, for about 1,816 planned minutes per day. The baseline counts every leg of the aircraft chains that touch ORD plus the model's ORD departure queue.
+- **Where the saving comes from.** Averaged over the 46 test days at this setting (seed 0, `src/run_experiment.py` model rules), **83% of the saving is a shorter ORD departure queue**, about 10% is the ORD departures' own delay and about 7% is delay on the aircraft's later legs. So the benefit is mostly flights being spread out of crowded 5-minute windows at the runway, and little of it is slack absorbing delay passed along aircraft chains or landing at other airports. (The queue is about 10% of the baseline, 5,900 of 58,600 aircraft-minutes a day, and the plan removes roughly 30% of it.)
+- **That makes the capacity estimate the weak link.** The queue is a *modeled* quantity: it is built from the capacity estimate (the departure p95), not observed. BTS taxi-out is subtracted out so queue wait is not counted twice. If the capacity estimate is wrong, most of the benefit moves with it, which is why the capacity stress runs hit the results hard.
 - **Exchange rate:** each planned minute saves about 1.2 minutes of unplanned delay at budget 1, 1.16 at budget 2 and 1.03 at budget 5. The extra minutes between budgets 3 and 5 return 0.89. Retiming is close to a one-for-one swap.
 - So the value rests on the cost ratio `lam`, which the data cannot measure (BTS has no passenger, crew or gate data): 2.4% net at lam 0.5, about 0.5% at lam 1.0.
 
@@ -57,7 +59,7 @@ Retiming helps a little, mostly by moving a minority of morning flights later, a
 3. **A 10-minute cap is an easy policy.** It is as good as 30 in these results.
 4. **About 2 to 3 planned minutes per flight is the useful range.** At equal cost the gain peaks near 3 and falls by 5.
 5. **Storm days benefit least** (1.56% against 2.65% on calm days). Retiming cannot recover capacity that weather removed; it helps on ordinary congested days.
-6. **Capacity risk.** If real capacity is 20% above the estimate, the equal-cost view turns negative (−1.1%): the plan pads for congestion that does not appear. The capacity estimate (the departure p95) can understate real capacity, so this exposure is real.
+6. **Capacity risk.** If real capacity is 20% above the estimate, the equal-cost view turns negative (−1.1%): the plan moves flights out of congestion that does not appear. The capacity estimate (the departure p95) can understate real capacity, so this exposure is real. Because most of the benefit is the modeled queue, a better capacity estimate is the most useful next improvement.
 
 **What not to claim.** Dollars or passenger minutes (the unit is aircraft delay minutes); that airlines would hit a retimed schedule (gates, crews and demand responses are not modeled); precise regime results (regimes other than calm have 4 to 8 test days); or the 46-day figure as the final word (all 48 days gives 2.31%). The results are an upper bound on coordination gains, and the model understates real delay by about 7.5%.
 
@@ -122,18 +124,21 @@ The raw flight CSVs and `ord_chains.parquet` are stored with Git LFS (see Requir
 
 ### Dashboard
 
-A local Streamlit app for exploring the results. It is not hosted; run it from the repo root:
+A local Streamlit app for a schedule coordinator. It is not hosted; run it from the repo root:
 
 ```bash
 streamlit run app/dashboard.py
 ```
 
-It has two views, chosen in the sidebar:
+Three controls sit at the top (the cost of a planned minute, the amount of schedule change, and later the day), and everything else is under **Advanced settings** in the sidebar. Three screens, one question each:
 
-- **Price of slack** reads the saved results in `reports/` only (no solving, no large data). It shows delay saved and net gain against planned minutes with 95% intervals, how the answer depends on the cost of a planned minute (a lam slider that re-scores the same plans, with each plan's break-even lam), results by weather regime, and the other checks. Controls: 46 or all 48 test days, shift limit, capacity case, which lam the plans were built for, and the budget.
-- **Day viewer** solves and scores one held-out test day live (about a second per solve once the data is loaded, which takes a few seconds). It shows which flights move, by hour and carrier, departures against capacity before and after, unplanned delay by hour with and without the plan, and where the saving lands. Controls cover the day (including the two skipped storm days), budget, lam, shift limit, plan versus real capacity, fairness cap, regime-aware scenarios and the scenario draw (random seed). It needs `data/processed/ord_chains.parquet` (Git LFS) and pyarrow 26 or later; if they are missing it says so and the Price of slack view still works.
+1. **The answer** (reads `reports/`, no solving). A plain-language verdict, a waterfall of an average day (unplanned delay avoided, minus the cost of the planned minutes, equals the net), a break-even chart (net gain against the cost of a planned minute, one line per budget, with a green "the plan pays" zone and a red zone), and a heatmap of when the model adds slack across all test days, grouped by weather regime.
+2. **One day, step by step.** Pick a held-out test day. Step 1 shows the published schedule against the capacity estimate in 15-minute windows (red where scheduled above it). Step 2 is the recommendation: how many flights move and by how much, a lane chart with one arrow per moved flight grouped by carrier, the biggest moves, and a **download of the retimed schedule for the day (CSV)**. Step 3 replays the plan against what actually happened: the modeled runway wait with and without the plan, and where the saving lands. Steps 1 and 3 solve the day live (about a second per solve once the flight data is loaded, which takes a few seconds) and need `data/processed/ord_chains.parquet` (Git LFS) and pyarrow 26 or later. Without them the screen says so and shows the saved plans and the download only.
+3. **What could go wrong.** One dot per test day (all 48, including the two skipped storm days) showing the plan helps most on ordinary days, and a chart of the break-even cost if real capacity is 0.9x, 1.0x or 1.2x the estimate (plans limited to 10-minute moves), plus a list of what the analysis does not cover.
 
-Notes for the Day viewer: the per-leg delays behind the hourly charts come from a forward pass written from `docs/MODEL_RULES_for_simulator.md`, and the app checks it against the model's own scorer on every solve and shows the result (it matched exactly in testing). Plans use 3 sampled training days per regime, so a single day's numbers move a little with the scenario draw (for example 2026-01-01's net gain ranged from 2.07% to 2.32% over ten draws). Seed 0 reproduces the committed result for the first day of a run; other days in `reports/` used one shared random stream and can differ slightly. The app was tested with Streamlit's test harness, not in a browser.
+Sidebar **Advanced settings** (collapsed by default) hold the analyst controls: include the two skipped days, the longest allowed move, which cost the plans were built for, and, for the live day only, the capacity the plan assumes versus reality, the fairness cap, same-regime scenarios and the scenario draw. The earlier all-controls version is kept as `app/analyst_dashboard.py` (`streamlit run app/analyst_dashboard.py`).
+
+Notes for the live day: the per-leg delays behind the charts come from a forward pass written from `docs/MODEL_RULES_for_simulator.md`; the app checks it against the model's own scorer on every solve and reports the result (it matched exactly in testing). Plans use 3 sampled training days per regime, so a single day's numbers move a little with the scenario draw (for example 2026-01-01's net gain ranged from 2.07% to 2.32% over ten draws). Seed 0 reproduces the committed result for the first day of a run; other days in `reports/` used one shared random stream and can differ slightly. The 15-minute chart is a presentation choice: the model itself works in 5-minute windows (about 51 a day are over capacity at that scale, 16 in 15-minute windows, and under 2 hours at hourly scale). The app was tested with Streamlit's test harness, not in a browser.
 
 ## Layout
 
@@ -154,8 +159,11 @@ Notes for the Day viewer: the per-leg delays behind the hourly charts come from 
 │   ├── test_ord_model.py               four sanity tests on small hand-made cases
 │   └── make_synthetic.py               fake data with the README schema, to test the plumbing only
 ├── app/
-│   ├── dashboard.py                    Streamlit dashboard: the Price of slack view (reads reports/)
-│   └── day_viewer.py                   the Day viewer: solves and scores one test day live
+│   ├── dashboard.py                    coordinator dashboard (3 screens, plan download)
+│   ├── analyst_dashboard.py            the first, all-controls version of the dashboard
+│   ├── common.py                       data helpers for the dashboard (reads reports/)
+│   ├── charts.py                       the dashboard's Plotly figures
+│   └── day_viewer.py                   live solver and scorer for one test day (used by both dashboards)
 ├── requirements.txt                    Python packages
 ├── data/
 │   ├── raw/                            inputs, never modified
@@ -294,6 +302,7 @@ A leg enters a chain only if it has a real tail number and a scheduled elapsed t
 - **Test-day coverage.** The split holds out 48 days, but the main results cover 46. `run_experiment.py` skips a plan day with fewer operated ORD departures than 70% of the median day, which removes 2026-01-25 (snow) and 2026-03-15 (thunderstorm), the two worst-disrupted test days (the next-lowest day is only 12 departures above the cutoff). The rule uses realized cancellations, so it leaves out the hardest days and flatters the headline slightly: 2.37% on 46 days against 2.31% on all 48 (`--min-share 0`). Report 48 days as primary where possible.
 - **Thin regimes.** Test days per regime are calm 25, high wind 8, thunderstorm 5, low vis / ceiling 4 and snow / freezing 4. Results outside calm are indicative only. Summer has no snow regime, and summer low-vis has just 4 training days.
 - **Only a sample of training days is used as scenarios:** 3 per regime and season, not every training day.
+- **Most of the benefit is a modeled queue.** At the headline setting 83% of the saving is a shorter modeled ORD departure queue (about 10% is the ORD departures' own delay and 7% later legs). The queue is built from the capacity estimate, so the results depend heavily on it (see "What the results mean for scheduling").
 - **Departures-only queue.** Arrivals into ORD are fixed and do not use runway capacity in the queue. The model uses `cap_dep`, the departure p95, which can understate or overstate what is available depending on arrival load (the separate departure and arrival p95s are reached in different hours).
 - **Capacity sensitivity covers few settings.** The k = 30 capacity cases were run mostly at a single setting (lam 0.5, budget 5); only a plan at normal capacity scored at 1.2x covers budgets 1, 2, 3 and 5. The k = 10 runs cover budgets 1, 2, 3 and 5 for real capacity 0.9x and 1.2x. If real capacity is well above the estimate, the equal-cost view turns negative.
 - **Not varied.** The number of scenario days per regime (fixed at 3), `lam` (0.5 and 1.0 only), the queue weight and the 5-minute step. The shift limit and regime weights have now been run (see Results); the regime-weight result is flat, which may reflect the small scenario sample. The regime-aware runs are a different experiment (perfect knowledge of the regime), not a weights sensitivity.
