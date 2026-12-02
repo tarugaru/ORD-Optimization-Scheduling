@@ -1,0 +1,10 @@
+season,wx_regime_hour,n_hours,cap_total,cap_dep,cap_arr
+summer,calm,869,147.0,89.0,83.0
+summer,high wind,35,137.89999999999998,77.6,72.09999999999998
+summer,low vis / ceiling,42,143.89999999999998,86.79999999999998,82.85
+summer,thunderstorm,29,117.99999999999997,60.999999999999986,66.8
+winter,calm,711,141.0,77.0,76.0
+winter,high wind,69,138.6,78.79999999999998,76.19999999999999
+winter,low vis / ceiling,27,130.4,75.0,72.89999999999999
+winter,snow / freezing,132,127.44999999999999,70.0,67.0
+winter,thunderstorm,3,116.5,59.0,61.5

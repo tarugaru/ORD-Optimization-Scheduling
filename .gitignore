@@ -7,3 +7,6 @@ __pycache__/
 
 # Jupyter
 .ipynb_checkpoints/
+
+# chronological backtest: the symlink to the big chains file is recreated by src/build_chrono_split.py
+backtest/chrono/data/processed/ord_chains.parquet

@@ -1,0 +1,10 @@
+season,regime,test,train
+summer,calm,22,38
+summer,high wind,1,9
+summer,low vis / ceiling,2,4
+summer,thunderstorm,6,10
+winter,calm,12,27
+winter,high wind,6,12
+winter,low vis / ceiling,3,4
+winter,snow / freezing,4,14
+winter,thunderstorm,6,2
