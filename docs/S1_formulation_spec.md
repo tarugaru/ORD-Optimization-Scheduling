@@ -2,7 +2,7 @@
 
 Owner: Sola. Status: draft for team review. Items marked **[decide]** need a team decision.
 v0.2 replaced v0.1: the shift penalty `lam` is the key parameter, not a tie-breaker (see section 5).
-**v0.3 updates the text to match the implemented code** (`src/ord_model.py`, `src/run_experiment.py`; the rules as implemented are in `MODEL_RULES_for_simulator.md`). Changes from v0.2: queue bins are 5 minutes (not 15); capacity is an hourly profile from `capacity_profiles.parquet` (not a day-regime p90); the minimum turnaround is the by-airport table; scenario selection is described (section 2). The open **[decide]** items in section 6 are unchanged except for notes on what the code currently does.
+**v0.3 updates the text to match the implemented code** (`src/ord_model.py`, `src/run_experiment.py`; the rules as implemented are in `MODEL_RULES_for_simulator.md`). Changes from v0.2: queue bins are 5 minutes (not 15); capacity is an hourly profile from `capacity_profiles.parquet` (not a day-regime p90); the minimum turnaround is the by-airport table; scenario selection is described (section 2). The open **[decide]** items in section 6 are unchanged except for notes on what the code currently does. Sensitivity options added since: `--k` (shift limit), `--regime-weights` (`default`, `uniform` equal per regime, `stormy` thunderstorm and snow x3), `--min-share` (minimum day size, default 0.7) and leave-one-day-out (`--plan-split train`).
 
 ## 1. What we are solving
 
@@ -54,10 +54,10 @@ Consequences for the project:
 
 Status as of v0.3: these are still open for the team. The notes say what the code currently does.
 
-1. **[decide]** `lam` range and its justification (section 5). *Code: the committed runs use `lam` = 0.5 and 1.0 (the v0.2 proposal of 0.25 to 0.5 was not used).*
+1. **[decide]** `lam` range and its justification (section 5). *Code: the committed runs use `lam` = 0.5 and 1.0 (the v0.2 proposal of 0.25 to 0.5 was not used). Report whether a number is the equal-cost (`lam = 1`) view of a lam 0.5 plan or a plan optimized for `lam = 1`; they are different.*
 2. **[decide]** Scenario matching: one training day `w` for all flights (keeps day-level correlation); each plan-day flight takes `e, g` from the same flight number and origin on day `w`, else same carrier, origin and scheduled hour, else same origin and hour. *Code: implemented as proposed, with a final fallback to the same origin and hour, then 0 (section 2).*
 3. **[decide]** Capacity definition. *Code: the hourly p95 profile described in section 2, not the v0.2 day-regime p90 with a floor of 20.*
-4. **[decide]** Defaults `k`, `W`, `QW`, and the budget grid for the sensitivity analysis. *Code: `k = 30`, `W = 5`, `QW = 5`; budgets 1, 2, 3 and 5 minutes per ORD departure in the committed results (the rules file also mentions 10 and 20, which are not in them); `k` has not been varied.*
+4. **[decide]** Defaults `k`, `W`, `QW`, and the budget grid for the sensitivity analysis. *Code: default `k = 30`, `W = 5`, `QW = 5`; budgets 1, 2, 3 and 5 minutes per ORD departure in the committed results (the rules file also mentions 10 and 20, which are not in them). The shift limit has been run at `k` = 10, 15, 20 and 30 (`--k`): at lam 0.5 a 10-minute cap is as good as 30, with overlapping intervals.*
 
 ## 7. Known limitations
 
@@ -65,6 +65,8 @@ Status as of v0.3: these are still open for the team. The notes say what the cod
 - Arrivals into ORD are fixed and do not use runway capacity in the queue (departures-only proxy).
 - No crew, maintenance or gate constraints.
 - Results are model-based: delays under a new schedule are never observed.
+- Plan days with fewer operated ORD departures than 70% of the median day are skipped by default (`--min-share`). This drops the two worst-disrupted test days (2026-01-25 snow, 2026-03-15 thunderstorm) and, in leave-one-day-out, five training days. It flatters headline gains slightly (2.37% on 46 days against 2.31% on 48, lam 0.5, budget 2); use `--min-share 0` for all days.
+- Leave-one-day-out removes the plan day from its own scenario pool, but capacity profiles and regime weights are still estimated on all training days, so it is not a pure held-out test.
 - The LP objective is in-sample on the scenarios. The held-out evaluation scores each plan on the plan day's realized delays (`run_experiment.py`; results in `reports/`), and an independent simulator reproduces those scores.
 - The model's zero-shift delay is on average 7.5% below the real delay on the test days (16.5% below on snow days), because it counts the larger of a flight's own and inherited delay, not their sum.
 - Capacity uses the departure p95 (`cap_dep`) alone. Departure and arrival p95s are reached in different hours, so the departure value can understate or overstate what is available depending on arrival load.

@@ -8,27 +8,58 @@ The results are **model-based** (delays under a new schedule are never observed)
 
 ## Results at a glance
 
-All numbers are held-out, on **46 test days** (the plan for each day uses training days only). `lam` is the cost of a planned minute relative to an unplanned one: at `lam = 1.0` they cost the same, at `lam = 0.5` a planned minute costs half. Budget is average planned minutes per ORD departure. Source: `reports/experiment_results_*.csv`, summarized in `notebooks/ord_sensitivity_final.ipynb`.
+All numbers are held-out: the plan for each day uses training days only and is scored on that day's realized delays. The main results use **46 of the 48 test days**; two storm days are skipped by a rule in the runner (see "Dropped days" below), and results on all 48 are given alongside. `lam` is the cost of a planned minute relative to an unplanned one: at `lam = 1.0` they cost the same, at `lam = 0.5` a planned minute costs half. Budget is average planned minutes per ORD departure. Source: `reports/experiment_results_*.csv`, summarized in `notebooks/ord_sensitivity_final.ipynb` and `notebooks/decision_support.ipynb`.
 
-**Price of slack** (no fairness cap):
+**Price of slack** (shift limit k = 30 min, no fairness cap, 46 days):
 
-| Budget | Planned min / flight | Delay saved | Weighted gain, lam 0.5 | Weighted gain, lam 1.0 |
-|---|---|---|---|---|
-| 1 | 0.85 | 2.17% | 1.25% | 0.33% |
-| 2 | 1.74 | 4.26% | 2.37% (95% CI 2.16–2.56) | 0.47% |
-| 3 | 2.66 | 6.30% | 3.41% | 0.52% |
-| 5 | 4.31 | 9.51% | 4.79% | 0.21% |
+| Budget | Planned min / flight | Delay saved | Gain, lam 0.5 | Same plans, equal-cost view | Plan optimized for lam 1.0 |
+|---|---|---|---|---|---|
+| 1 | 0.85 | 2.17% | 1.25% | 0.33% | 0.33% |
+| 2 | 1.74 | 4.26% | 2.37% (95% CI 2.16–2.56) | 0.47% | 0.47% |
+| 3 | 2.66 | 6.30% | 3.41% | 0.51% | 0.52% |
+| 5 | 4.31 | 9.51% | 4.79% | 0.06% | 0.21% |
 
-- **Headline setting** (lam 0.5, budget 2): 4.26% of delay saved for 1.74 planned minutes per flight; the gain is positive on 46 of 46 days.
-- **The cost of slack matters.** At lam 1.0 the gains are small, and at budget 5 the gain is positive on only 34 of 46 days.
-- **Optimized plan versus even slack** (same planned minutes, budget 2, with fairness cap): +2.36% against +0.23% at lam 0.5, and +0.47% against −1.67% at lam 1.0. The optimized plan is better on all 46 days at both values.
+- **Two different "equal-cost" numbers.** *Equal-cost view* (the "strict" columns in the result files) scores the plan built for lam 0.5 with a lam 1.0 penalty. *Optimized for lam 1.0* builds the plan for lam 1.0. They are different plans and give different answers at budget 5.
+- **How the percentages are aggregated.** "Delay saved" and "planned min / flight" are means of the daily values. Pooled over all minutes, the budget-2 plan saves 3.6% of delay for 1.74 planned minutes per flight.
+- **Headline setting** (lam 0.5, budget 2): 4.26% of delay saved for 1.74 planned minutes per flight, and the gain is positive on 46 of 46 days.
+- **The cost of slack matters.** At the equal-cost view the gain is positive on 43 of 46 days at budget 2 and on only 28 at budget 5. Optimized for lam 1.0 at budget 5, it is positive on 34 of 46. The case for retiming rests on a planned minute being cheaper than an unplanned one, which is assumed, not measured.
+- **Dropped days.** The runner skips a plan day with fewer operated ORD departures than 70% of the median day (751 of 1,072). That removes 2026-01-25 (snow, 595 departures) and 2026-03-15 (thunderstorm, 549), the two worst-disrupted test days. The next-lowest test day has 763, only 12 above the cutoff. With all 48 days (`--min-share 0`, file `experiment_results_unconditional_ms0.csv`) the headline falls from 2.37% to 2.31%, because the two days gain only 0.96% and 0.52%. Report 48 days as the primary figure where possible.
+- **Optimized plan versus even slack** (same planned minutes, budget 2, with fairness cap): +2.36% against +0.23% at lam 0.5, and +0.47% against −1.67% in the equal-cost view. The optimized plan is better on all 46 days at both values.
 - **By weather regime** (lam 0.5, budget 2): calm 2.65%, high wind 2.22%, snow / freezing 2.19%, low vis / ceiling 2.07%, thunderstorm 1.56%. Thunderstorm days benefit least. Regimes other than calm have only 4 to 8 test days, so treat them as indicative.
-- **Capacity assumption** (lam 0.5, budget 5): if the plan assumes normal capacity and real capacity is 10% lower, the gain is 5.17%, against 5.25% for a plan that assumed the lower capacity. Higher real capacity gives smaller gains.
-- **Regime-aware planning** (knowing the regime in advance) does not help: 4.76% against 4.79%.
+- **Shift limit k** (lam 0.5, 46 days): a 10-minute cap is as good as 30. Gain at budget 2 is 2.37% (k = 30), 2.38% (20), 2.41% (15) and 2.45% (10), with overlapping intervals (k = 10: 2.22–2.66). At budget 5, k = 10 can only plan 3.94 minutes per flight (4.33 for k = 30), so that comparison is not at equal planned minutes; the equal-cost view there is +0.60% for k = 10 against +0.06% for k = 30.
+- **Capacity stress, k = 10** (lam 0.5, budget 2): if real capacity is 10% below the estimate, the gain is 2.49% and the equal-cost view is +0.72%, positive on all 46 days. If real capacity is 20% above it, the gain is 0.96% but the equal-cost view is −1.13%, and a 10-minute cap does not change that (k = 30: −1.07%). At budget 5 and k = 30, a plan assuming normal capacity scored 10% lower gains 5.17%, against 5.25% for a plan that assumed the lower capacity.
+- **Regime weights** (lam 0.5, budget 2): team weights 2.37%, equal weights 2.38%, storm-heavy weights (thunderstorm and snow x3) 2.37%. The result is flat, which may mean the weights matter little or that the 3-day-per-regime scenario sample dominates.
+- **Leave-one-day-out on training days** (lam 0.5, budget 2, 129 days): 2.36% overall, with calm 2.46% (74 days), high wind 2.38% (20), low vis 2.83% (9), snow 2.26% (10) and thunderstorm 1.61% (16). This has more days per thin regime but is not a pure held-out test (capacity profiles use all training days), and the same 70% rule removes 5 training days, including two of the worst delay days. Report it separately.
+- **Regime-aware planning** (knowing the regime in advance) does not help: 4.76% against 4.79% (budget 5).
 - **Carrier fairness cap** (rho 1.5) costs almost nothing: 2.36% against 2.37% (budget 2).
 - **Validation:** an independent simulator reproduces the held-out numbers to within 1e-11 (`notebooks/ord_simulator_check_final.ipynb`), and no plan breaks a minimum-turnaround rule.
 
 Weather and delay (from the EDA notebooks): thunderstorm days average about 50 min of departure delay against 16 to 19 min on calm days, in both seasons. Weather explains somewhat less hourly delay in summer (R² 0.14) than in winter (0.18), but still more than hour of day (0.08).
+
+## What the results mean for scheduling
+
+Retiming helps a little, mostly by moving a minority of morning flights later, and only if a planned minute is cheaper than a surprise one. The figures below describe the headline plan (budget 2, lam 0.5, k = 30, no fairness cap, 46 test days). They were computed from `reports/plans/plans_unconditional_lam0.5_B2.parquet` and `reports/experiment_results_unconditional.csv`; there is no notebook for this breakdown yet.
+
+**What the plan does.**
+- It moves **181 of about 1,040 ORD departures per day (17%)** later, by 10 minutes on average among those moved. 54% of the moved flights shift only 5 minutes, and 5% shift the full 30.
+- Moves concentrate in the morning bank: 25% to 32% of flights scheduled 08:00 to 10:59 are moved, against 10% to 15% in the evening.
+- The share moved is 17% to 18% in every weather regime, so it is a standing schedule adjustment, not a storm response. This fits regime-aware planning not helping.
+- Without the fairness cap the shifts fall unevenly across carriers: GoJet (G7) is 7% of departures but takes 14% of the minutes, SkyWest (OO) 20% and 26%, and American 16% and 8%. The cap (rho 1.5) costs almost nothing, so use it.
+
+**How big the benefit is.**
+- It saves about **2,100 minutes of unplanned delay per day** (roughly 35 aircraft-hours) out of a baseline of about 58,600, for about 1,816 planned minutes per day. The baseline counts every leg of the aircraft chains that touch ORD, so part of the benefit lands at other airports.
+- **Exchange rate:** each planned minute saves about 1.2 minutes of unplanned delay at budget 1, 1.16 at budget 2 and 1.03 at budget 5. The extra minutes between budgets 3 and 5 return 0.89. Retiming is close to a one-for-one swap.
+- So the value rests on the cost ratio `lam`, which the data cannot measure (BTS has no passenger, crew or gate data): 2.4% net at lam 0.5, about 0.5% at lam 1.0.
+
+**Practical reading.**
+1. **It is a modest tool.** About 4% less unplanned delay will not change O'Hare's ranking; weather, air traffic control and propagation still dominate.
+2. **Targeting is the point.** Spreading the same planned minutes evenly gives +0.23% at lam 0.5 and −1.67% at equal cost, against +2.36% and +0.47% for the targeted plan. Blanket padding does not work.
+3. **A 10-minute cap is an easy policy.** It is as good as 30 in these results.
+4. **About 2 to 3 planned minutes per flight is the useful range.** At equal cost the gain peaks near 3 and falls by 5.
+5. **Storm days benefit least** (1.56% against 2.65% on calm days). Retiming cannot recover capacity that weather removed; it helps on ordinary congested days.
+6. **Capacity risk.** If real capacity is 20% above the estimate, the equal-cost view turns negative (−1.1%): the plan pads for congestion that does not appear. The capacity estimate (the departure p95) can understate real capacity, so this exposure is real.
+
+**What not to claim.** Dollars or passenger minutes (the unit is aircraft delay minutes); that airlines would hit a retimed schedule (gates, crews and demand responses are not modeled); precise regime results (regimes other than calm have 4 to 8 test days); or the 46-day figure as the final word (all 48 days gives 2.31%). The results are an upper bound on coordination gains, and the model understates real delay by about 7.5%.
 
 ## Requirements
 
@@ -65,6 +96,15 @@ python src/make_even_slack.py --plan reports/plans/plans_unconditional_lam0.5_B2
                                                               # 6. even-slack comparison plan (optional: --eligible prev_turn)
 ```
 
+Sensitivity runs use the same script with extra options (each writes its own file, tagged in the name):
+
+```bash
+python src/run_experiment.py --all --lams 0.5 --budgets 1 2 3 5 --k 10                    # shift limit (k = 10, 15, 20; default 30)
+python src/run_experiment.py --all --lams 0.5 --budgets 2 --regime-weights uniform        # scenario mix: default | uniform | stormy
+python src/run_experiment.py --all --lams 0.5 1.0 --budgets 1 2 3 5 --min-share 0         # keep every day (default skips days under 70% of the median)
+python src/run_experiment.py --all --lams 0.5 --budgets 1 2 3 5 --plan-split train        # leave-one-day-out on training days
+```
+
 Each run writes `reports/experiment_results_<mode><tag>.csv` and, with `--export-plans`, the plan files in `reports/plans/`. **A rerun overwrites the committed result files of the same name**, so work on a copy of the repo or back them up first. See `python src/run_experiment.py --help` for the other settings (`--cap-mult`, `--cap-mult-eval` for the capacity sensitivity, `--regime-aware`, `--k`).
 
 The committed result files were produced by Sola with a range of such settings, and the exact commands used for each are not recorded. The commands above are reconstructed from the script's options and file naming, and have **not been re-run** as part of this README update. A 46-day run takes roughly 5 to 8 minutes.
@@ -75,6 +115,7 @@ Finally, the evaluation notebooks read the results and check them:
 notebooks/ord_simulator_check_final.ipynb    # independent simulator reproduces the held-out numbers
 notebooks/ord_even_slack_check_final.ipynb   # even-slack baseline versus the optimized plan
 notebooks/ord_sensitivity_final.ipynb        # price-of-slack curve and sensitivities
+notebooks/decision_support.ipynb             # findings, a one-day rerun with your own settings, and the policy recommendation
 ```
 
 The raw flight CSVs and `ord_chains.parquet` are stored with Git LFS (see Requirements).
@@ -110,6 +151,7 @@ The raw flight CSVs and `ord_chains.parquet` are stored with Git LFS (see Requir
 │   ├── ord_simulator_check_final.ipynb independent simulator check of the model's held-out numbers
 │   ├── ord_even_slack_check_final.ipynb  even-slack baseline versus the optimized plan
 │   ├── ord_sensitivity_final.ipynb     price-of-slack curve and sensitivities (main results notebook)
+│   ├── decision_support.ipynb          for a coordinator: findings from saved results, rerun one day with your own settings, recommendation
 │   └── ord_evaluation_sensitivity.ipynb  superseded draft of the evaluation harness (placeholder runner, no real results; has a banner saying so)
 └── reports/
     ├── experiment_results_*.csv        model results per setting (see Model results below)
@@ -171,6 +213,11 @@ Full specification: `docs/S1_formulation_spec.md` (formulation) and `docs/MODEL_
 | `experiment_results_regime-aware.csv` | Scenarios only from training days with the same regime as the plan day (a perfect-forecast upper bound). |
 | `experiment_results_unconditional_cap{X}_eval{Y}.csv` | The plan assumes capacity x X but is scored at x Y (for example `cap1_eval0.9` is a plan for normal capacity scored when real capacity is 10% lower). |
 | `experiment_results_unconditional_rho1.5.csv` | The carrier fairness cap. |
+| `experiment_results_unconditional_k{10,15,20}.csv` | Shift-limit sensitivity at lam 0.5 (budgets 1, 2, 3, 5); the default k = 30 is in `experiment_results_unconditional.csv`. |
+| `experiment_results_unconditional_cap1_eval{0.9,1.2}_k10.csv` | The capacity stress runs with a 10-minute shift limit. |
+| `experiment_results_unconditional_w{uniform,stormy}.csv` | Regime-weight sensitivity at budget 2 and lam 0.5 (equal weights per regime; thunderstorm and snow x3). |
+| `experiment_results_unconditional_ms0.csv` | Every test day kept (`--min-share 0`): 48 days, including the two skipped storm days. |
+| `experiment_results_unconditional_loo-train.csv` | Leave-one-day-out on training days (129 days). Not a pure held-out test; report separately. |
 | `even_slack_comparison_*.csv` | Optimized plan against an even-slack plan with the same planned minutes. |
 | `plans/plans_<mode>_lam<lam>_B<budget>[...].parquet` | One row per ORD departure per plan day: `plan_day, flight_id, chain_id, leg_idx, tail, carrier, flightnum, origin, dest, sched_dep_min, shift_min, shift_lp`. Use `shift_min` (rounded to 5 min). |
 | `plans/even_slack_*.parquet`, `plans/example_plan_one_day.csv` | The even-slack plans and one day of the first setting. |
@@ -225,12 +272,13 @@ A leg enters a chain only if it has a real tail number and a scheduled elapsed t
 
 - **Model-based, upper bound.** Delays under a new schedule are never observed, and a coordinator or the airlines acting jointly is the best case. The gains are an upper bound on what coordination could achieve.
 - **The model understates real delay.** Its zero-shift delay is on average 7.5% below the real delay on the test days (range −20.9% to +9.1%), and 16.5% below on snow days. It counts the larger of a flight's own and inherited delay, not their sum. Gains are percentages of the model's own baseline.
-- **Test-day coverage.** The split holds out 48 days, but the results cover 46. 2026-01-25 (snow) and 2026-03-15 (thunderstorm) have no results for any setting, and both are among the worst days in the data. The reason is not recorded (`run_experiment.py` skips a day with no ORD departures or a failed baseline solve, and prints which). The held-out numbers therefore leave out two of the hardest days.
+- **Test-day coverage.** The split holds out 48 days, but the main results cover 46. `run_experiment.py` skips a plan day with fewer operated ORD departures than 70% of the median day, which removes 2026-01-25 (snow) and 2026-03-15 (thunderstorm), the two worst-disrupted test days (the next-lowest day is only 12 departures above the cutoff). The rule uses realized cancellations, so it leaves out the hardest days and flatters the headline slightly: 2.37% on 46 days against 2.31% on all 48 (`--min-share 0`). Report 48 days as primary where possible.
 - **Thin regimes.** Test days per regime are calm 25, high wind 8, thunderstorm 5, low vis / ceiling 4 and snow / freezing 4. Results outside calm are indicative only. Summer has no snow regime, and summer low-vis has just 4 training days.
 - **Only a sample of training days is used as scenarios:** 3 per regime and season, not every training day.
 - **Departures-only queue.** Arrivals into ORD are fixed and do not use runway capacity in the queue. The model uses `cap_dep`, the departure p95, which can understate or overstate what is available depending on arrival load (the separate departure and arrival p95s are reached in different hours).
-- **Capacity sensitivity is partial.** The capacity cases were run mostly at a single setting (lam 0.5, budget 5). Only the case of a plan at normal capacity scored at 1.2x covers other budgets (1, 2, 3 and 5, at lam 0.5).
-- **Not tested:** the shift limit `k` is fixed at 30 minutes in every run, and the regime-weight sensitivity has not been run. The regime-aware runs are a different experiment (perfect knowledge of the regime), not a weights sensitivity.
-- **Gains depend on `lam`.** State which `lam` each number uses; at `lam = 1.0` the gains are small.
+- **Capacity sensitivity covers few settings.** The k = 30 capacity cases were run mostly at a single setting (lam 0.5, budget 5); only a plan at normal capacity scored at 1.2x covers budgets 1, 2, 3 and 5. The k = 10 runs cover budgets 1, 2, 3 and 5 for real capacity 0.9x and 1.2x. If real capacity is well above the estimate, the equal-cost view turns negative.
+- **Not varied.** The number of scenario days per regime (fixed at 3), `lam` (0.5 and 1.0 only), the queue weight and the 5-minute step. The shift limit and regime weights have now been run (see Results); the regime-weight result is flat, which may reflect the small scenario sample. The regime-aware runs are a different experiment (perfect knowledge of the regime), not a weights sensitivity.
+- **Gains depend on `lam`.** State which `lam` each number uses; at `lam = 1.0` the gains are small. Also state whether a number is the equal-cost view of a lam 0.5 plan or a plan optimized for lam 1.0 (they differ, see Results).
+- **Leave-one-day-out is not a pure held-out test.** Capacity profiles and regime weights are estimated on all training days, including the plan day, and the 70% rule skips 5 training days (two of the worst delay days). Report it separately from the held-out results.
 - **Draft notebook.** `ord_evaluation_sensitivity.ipynb` is an earlier draft with a placeholder runner and an optional fake-data self-test. Do not quote it; use the `_final` notebooks.
 - **Assumptions not re-measured:** the 240 min layover cutoff. The 25 min minimum turnaround is still used in `eda.ipynb` and `eda_summer.ipynb` for arc counting; the model should use the estimated values instead.
