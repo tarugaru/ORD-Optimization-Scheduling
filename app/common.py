@@ -100,6 +100,19 @@ def load_plan_file(lam, budget):
     return p
 
 
+@st.cache_data
+def load_chrono():
+    """Held-out results of the chronological backtest (src/build_chrono_split.py), or None if it has not been run."""
+    f = ROOT / "backtest" / "chrono" / "reports" / "experiment_results_unconditional_ms0.csv"
+    if not f.exists():
+        return None
+    d = pd.read_csv(f)
+    d["plan_day"] = pd.to_datetime(d["plan_day"])
+    d["saved_pct"] = 100 * d["ho_delay_saved_min"] / d["ho_base_delay_min"]
+    d["planned_per_flight"] = d["ho_shift_total_min"] / d["ord_deps"]
+    return d
+
+
 def hhmm(minutes):
     m = int(round(minutes))
     return f"{m // 60:02d}:{m % 60:02d}"

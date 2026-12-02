@@ -249,6 +249,30 @@ def screen_risks():
                    f"ordinary days: the 20% of days with the most delay net **{top3:.1f}%** on average, the rest **{rest:.1f}%**. "
                    "Retiming cannot recover capacity that weather removed.")
 
+    ch = C.load_chrono()
+    st.markdown("### Does it hold going forward?")
+    if ch is None:
+        st.info("The forward-in-time backtest has not been run. Run `python src/build_chrono_split.py`, then the command in its docstring.")
+    else:
+        rnd = C.family(R, 0.0, 30, (1.0, 1.0), 0.5)
+        chd = ch[ch["lam"] == 0.5]
+        series = []
+        for name, d in ((f"Random split ({rnd['plan_day'].nunique()} test days)", rnd),
+                        (f"Forward in time ({chd['plan_day'].nunique()} test days: March and August)", chd)):
+            rows = []
+            for B in (1.0, 2.0, 3.0, 5.0):
+                sm = C.budget_summary(d, B, lam)
+                if sm:
+                    rows.append(dict(budget=B, gain=sm["gain"], lo=sm["lo"], hi=sm["hi"]))
+            series.append((name, rows))
+        st.plotly_chart(CH.forward_check(series, lam), use_container_width=True)
+        sm_c = C.budget_summary(chd, budget, lam)
+        st.caption(f"In the forward test, plans use only the earlier months (January and February; June and July) and are scored on "
+                   f"the next month, with scenario weights, capacity and minimum turnarounds also estimated from the earlier months only. "
+                   f"At your setting the net gain is **{sm_c['gain']:.2f}%** (95% interval {sm_c['lo']:.2f}% to {sm_c['hi']:.2f}%), positive on "
+                   f"{sm_c['positive']} of {sm_c['days']} days. It is one split of one year, and the test months are the harder ones "
+                   "(more delay per day), so treat it as supporting evidence, not proof.")
+
     st.markdown("### What if the capacity estimate is wrong?")
     cases = []
     for name, cap in (("0.9× (less than estimated)", (1.0, 0.9)), ("1.0× (as estimated)", (1.0, 1.0)), ("1.2× (more than estimated)", (1.0, 1.2))):
@@ -270,7 +294,7 @@ def screen_risks():
             "- **Passengers, crews, gates and airline response.** The unit here is aircraft delay minutes; none of these are in the data, "
             "and the model assumes airlines hit a retimed schedule.\n"
             "- **A future schedule.** Plans use each day's actual aircraft rotations and flights that operated, which a real planner would "
-            "only know approximately. The test days are a random sample, not a forward-in-time test.\n"
+            "only know approximately. A forward-in-time backtest (above) gives similar results, but it is one split of one year.\n"
             "- **Precise results for rare weather.** Regimes other than calm have 4 to 8 test days.\n"
             "- **Delay understated.** The model's baseline is on average 7.5% below real delay, and the plan uses 3 sampled training days "
             "per regime.\n"

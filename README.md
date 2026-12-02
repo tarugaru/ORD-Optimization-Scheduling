@@ -30,6 +30,7 @@ All numbers are held-out: the plan for each day uses training days only and is s
 - **Capacity stress, k = 10** (lam 0.5, budget 2): if real capacity is 10% below the estimate, the gain is 2.49% and the equal-cost view is +0.72%, positive on all 46 days. If real capacity is 20% above it, the gain is 0.96% but the equal-cost view is −1.13%, and a 10-minute cap does not change that (k = 30: −1.07%). At budget 5 and k = 30, a plan assuming normal capacity scored 10% lower gains 5.17%, against 5.25% for a plan that assumed the lower capacity.
 - **Regime weights** (lam 0.5, budget 2): team weights 2.37%, equal weights 2.38%, storm-heavy weights (thunderstorm and snow x3) 2.37%. The result is flat, which may mean the weights matter little or that the 3-day-per-regime scenario sample dominates.
 - **Leave-one-day-out on training days** (lam 0.5, budget 2, 129 days): 2.36% overall, with calm 2.46% (74 days), high wind 2.38% (20), low vis 2.83% (9), snow 2.26% (10) and thunderstorm 1.61% (16). This has more days per thin regime but is not a pure held-out test (capacity profiles use all training days), and the same 70% rule removes 5 training days, including two of the worst delay days. Report it separately.
+- **Forward in time** (chronological backtest; lam 0.5, budget 2, k = 30, 62 test days): train on January and February, test on March; train on June and July, test on August. Scenario weights, capacity profiles and minimum turnarounds are re-estimated from the training months only. The net gain is **2.20%** (95% interval 2.00–2.40%), positive on **62 of 62** days, against 2.31% for the random split. Across budgets 1, 2, 3 and 5 it is 1.19%, 2.20%, 3.13% and 4.71%; the equal-cost view at budget 2 is 0.58% and the break-even cost 1.25. Winter thunderstorm days (planned from only 2 training storm days) gain 1.30%. The test months are the harder ones (about 76,000 unplanned aircraft-minutes a day against 60,000 for the random test days), and this is one split of one year, so treat it as supporting evidence, not proof. Files: `backtest/chrono/`.
 - **Regime-aware planning** (knowing the regime in advance) does not help: 4.76% against 4.79% (budget 5).
 - **Carrier fairness cap** (rho 1.5) costs almost nothing: 2.36% against 2.37% (budget 2).
 - **Validation:** an independent simulator reproduces the held-out numbers to within 1e-11 (`notebooks/ord_simulator_check_final.ipynb`), and no plan breaks a minimum-turnaround rule.
@@ -107,6 +108,13 @@ python src/run_experiment.py --all --lams 0.5 1.0 --budgets 1 2 3 5 --min-share 
 python src/run_experiment.py --all --lams 0.5 --budgets 1 2 3 5 --plan-split train        # leave-one-day-out on training days
 ```
 
+The chronological (forward-in-time) backtest builds its own inputs and writes to `backtest/chrono/`, so nothing in `reports/` is touched:
+
+```bash
+python src/build_chrono_split.py                          # split Jan-Feb / Mar and Jun-Jul / Aug; rebuild weights, capacity, turnarounds from the training months
+python src/run_experiment.py --root backtest/chrono --all --budgets 1 2 3 5 --lams 0.5 1.0 --min-share 0
+```
+
 Each run writes `reports/experiment_results_<mode><tag>.csv` and, with `--export-plans`, the plan files in `reports/plans/`. **A rerun overwrites the committed result files of the same name**, so work on a copy of the repo or back them up first. See `python src/run_experiment.py --help` for the other settings (`--cap-mult`, `--cap-mult-eval` for the capacity sensitivity, `--regime-aware`, `--k`).
 
 The committed result files were produced by Sola with a range of such settings, and the exact commands used for each are not recorded. The commands above are reconstructed from the script's options and file naming, and have **not been re-run** as part of this README update. A 46-day run takes roughly 5 to 8 minutes.
@@ -154,6 +162,7 @@ Notes for the live day: the per-leg delays behind the charts come from a forward
 │   ├── ord_model.py                    the retiming LP (scipy + HiGHS), no data loading
 │   ├── run_experiment.py               held-out experiment runner; writes reports/experiment_results_*.csv and plans
 │   ├── make_even_slack.py              builds and scores the even-slack comparison plan
+│   ├── build_chrono_split.py           builds the inputs for the chronological (forward-in-time) backtest
 │   └── gate_test.py                    legacy early in-sample test; superseded by run_experiment.py
 ├── tests/
 │   ├── test_ord_model.py               four sanity tests on small hand-made cases
@@ -180,6 +189,7 @@ Notes for the live day: the per-leg delays behind the charts come from a forward
 │   ├── ord_sensitivity_final.ipynb     price-of-slack curve and sensitivities (main results notebook)
 │   ├── decision_support.ipynb          for a coordinator: findings from saved results, rerun one day with your own settings, recommendation
 │   └── ord_evaluation_sensitivity.ipynb  superseded draft of the evaluation harness (placeholder runner, no real results; has a banner saying so)
+├── backtest/chrono/                    forward-in-time backtest: inputs (data/processed/), results (reports/), split summary, run log
 └── reports/
     ├── experiment_results_*.csv        model results per setting (see Model results below)
     ├── even_slack_comparison_*.csv     optimized versus even slack
@@ -246,6 +256,7 @@ Full specification: `docs/S1_formulation_spec.md` (formulation) and `docs/MODEL_
 | `experiment_results_unconditional_ms0.csv` | Every test day kept (`--min-share 0`): 48 days, including the two skipped storm days. |
 | `experiment_results_unconditional_loo-train.csv` | Leave-one-day-out on training days (129 days). Not a pure held-out test; report separately. |
 | `even_slack_comparison_*.csv` | Optimized plan against an even-slack plan with the same planned minutes. |
+| `../backtest/chrono/reports/experiment_results_unconditional_ms0.csv` | The chronological backtest: 62 test days (March and August), plans built from the earlier months only. Companion files in `backtest/chrono/`: `split_summary.csv` (days per regime and split), `capacity_cells_training_only.csv` and `data/processed/` (the re-estimated inputs). |
 | `plans/plans_<mode>_lam<lam>_B<budget>[...].parquet` | One row per ORD departure per plan day: `plan_day, flight_id, chain_id, leg_idx, tail, carrier, flightnum, origin, dest, sched_dep_min, shift_min, shift_lp`. Use `shift_min` (rounded to 5 min). |
 | `plans/even_slack_*.parquet`, `plans/example_plan_one_day.csv` | The even-slack plans and one day of the first setting. |
 
@@ -305,6 +316,7 @@ A leg enters a chain only if it has a real tail number and a scheduled elapsed t
 - **Most of the benefit is a modeled queue.** At the headline setting 83% of the saving is a shorter modeled ORD departure queue (about 10% is the ORD departures' own delay and 7% later legs). The queue is built from the capacity estimate, so the results depend heavily on it (see "What the results mean for scheduling").
 - **Departures-only queue.** Arrivals into ORD are fixed and do not use runway capacity in the queue. The model uses `cap_dep`, the departure p95, which can understate or overstate what is available depending on arrival load (the separate departure and arrival p95s are reached in different hours).
 - **Capacity sensitivity covers few settings.** The k = 30 capacity cases were run mostly at a single setting (lam 0.5, budget 5); only a plan at normal capacity scored at 1.2x covers budgets 1, 2, 3 and 5. The k = 10 runs cover budgets 1, 2, 3 and 5 for real capacity 0.9x and 1.2x. If real capacity is well above the estimate, the equal-cost view turns negative.
+- **The forward-in-time test is one split of one year.** It supports the headline (2.20% against 2.31%) but is not independent proof: there are two seasons, the test months are the harder ones, and some regimes have very few training days (winter thunderstorm has 2). It still computes two small things on all days: the median ORD taxi-out used to separate queue wait from taxi-out, and the regime labels (a fixed rule on observed weather). It uses `--min-share 0`, so no day is skipped.
 - **Not varied.** The number of scenario days per regime (fixed at 3), `lam` (0.5 and 1.0 only), the queue weight and the 5-minute step. The shift limit and regime weights have now been run (see Results); the regime-weight result is flat, which may reflect the small scenario sample. The regime-aware runs are a different experiment (perfect knowledge of the regime), not a weights sensitivity.
 - **Gains depend on `lam`.** State which `lam` each number uses; at `lam = 1.0` the gains are small. Also state whether a number is the equal-cost view of a lam 0.5 plan or a plan optimized for lam 1.0 (they differ, see Results).
 - **Leave-one-day-out is not a pure held-out test.** Capacity profiles and regime weights are estimated on all training days, including the plan day, and the 70% rule skips 5 training days (two of the worst delay days). Report it separately from the held-out results.

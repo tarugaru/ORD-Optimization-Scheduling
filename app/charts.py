@@ -209,3 +209,21 @@ def capacity_stress(cases, lam_now):
     fig.update_xaxes(title="Real capacity compared with the estimate")
     fig.update_yaxes(title="Break-even cost of a planned minute", rangemode="tozero")
     return _style(fig, height=360, showlegend=False)
+
+
+def forward_check(series, lam_now):
+    """Net gain by budget for the random-split test days and the chronological (forward-in-time) test days, with 95% intervals."""
+    fig = go.Figure()
+    fig.add_hline(y=0, line_color=INK, line_width=1)
+    offs = {0: -0.06, 1: 0.06}
+    cols = [GREY, BLUE]
+    for i, (name, rows) in enumerate(series):
+        x = [r["budget"] + offs[i] for r in rows]
+        fig.add_trace(go.Scatter(x=x, y=[r["gain"] for r in rows], mode="lines+markers", name=name,
+                                 line=dict(color=cols[i], width=3), marker=dict(size=10),
+                                 error_y=dict(type="data", symmetric=False, array=[r["hi"] - r["gain"] for r in rows],
+                                              arrayminus=[r["gain"] - r["lo"] for r in rows]),
+                                 hovertemplate="%{y:.2f}% net<extra>" + name + "</extra>"))
+    fig.update_xaxes(title="Average schedule change (minutes per ORD departure)", tickvals=[1, 2, 3, 5])
+    fig.update_yaxes(title=f"Net gain at cost {lam_now:g} (% of unplanned delay)")
+    return _style(fig, height=380)
