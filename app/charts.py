@@ -227,3 +227,77 @@ def forward_check(series, lam_now):
     fig.update_xaxes(title="Average schedule change (minutes per ORD departure)", tickvals=[1, 2, 3, 5])
     fig.update_yaxes(title=f"Net gain at cost {lam_now:g} (% of unplanned delay)")
     return _style(fig, height=380)
+
+
+# ------------------------------------------------------------------ screen 4: plan a future day
+_REGIME_COL = {"calm": GREY, "high wind": "#7aa6d6", "low vis / ceiling": "#8e6bbf", "snow / freezing": "#4fb0c6", "thunderstorm": RED}
+
+
+def forecast_hist(gain, p10, p50, p90, lam, actual=None):
+    """Distribution of the plan's net gain over every unseen delay pattern; red where the plan loses money."""
+    gain = np.asarray(gain, float)
+    lo, hi = min(gain.min(), 0) - 0.2, gain.max() + 0.2
+    if actual is not None:
+        lo, hi = min(lo, actual - 0.2), max(hi, actual + 0.2)
+    edges = np.linspace(lo, hi, 26)
+    counts, _ = np.histogram(gain, bins=edges)
+    mid = (edges[:-1] + edges[1:]) / 2
+    fig = go.Figure()
+    fig.add_vrect(x0=p10, x1=p90, fillcolor=BLUE, opacity=0.10, line_width=0)
+    fig.add_trace(go.Bar(x=mid, y=counts, width=(edges[1] - edges[0]) * 0.92, marker_color=[GREEN if m >= 0 else RED for m in mid],
+                         name="simulated days", hovertemplate="%{x:.2f}% net: %{y} days<extra></extra>"))
+    fig.add_vline(x=0, line_color=INK, line_width=1)
+    fig.add_vline(x=p50, line_color=BLUE, line_width=3)
+    fig.add_annotation(x=p50, y=1.0, yref="paper", text=f"typical {p50:.1f}%", showarrow=False, yanchor="bottom", font=dict(color=BLUE, size=13))
+    fig.add_annotation(x=p10, y=0.92, yref="paper", text=f"10%: {p10:.1f}", showarrow=False, xanchor="right", font=dict(size=12, color=BLUE))
+    fig.add_annotation(x=p90, y=0.92, yref="paper", text=f"90%: {p90:.1f}", showarrow=False, xanchor="left", font=dict(size=12, color=BLUE))
+    if actual is not None:
+        fig.add_vline(x=actual, line_color=INK, line_width=4, line_dash="dot")
+        fig.add_annotation(x=actual, y=0.35, yref="paper", text=f"what actually<br>happened: {actual:.2f}%", showarrow=True, arrowhead=2,
+                           ax=0, ay=-40, font=dict(size=13, color=INK), bgcolor="white", bordercolor=INK)
+    fig.update_xaxes(title=f"Net gain at cost {lam:g} (% of unplanned delay)")
+    fig.update_yaxes(title="Simulated days")
+    return _style(fig, height=380, showlegend=False, margin=dict(l=10, r=10, t=40, b=10))
+
+
+def forecast_by_weather(draws_gain):
+    """The same simulated outcomes, one row per weather regime: what the plan nets if tomorrow looks like that regime."""
+    rng = np.random.default_rng(0)
+    order = [r for r in REGIME_ORDER if r in set(draws_gain["regime"])]
+    ypos = {r: len(order) - 1 - i for i, r in enumerate(order)}
+    fig = go.Figure()
+    fig.add_vline(x=0, line_color=INK, line_width=1)
+    for r in order:
+        g = draws_gain[draws_gain["regime"] == r]
+        fig.add_trace(go.Scatter(x=g["gain"], y=ypos[r] + rng.uniform(-0.2, 0.2, len(g)), mode="markers",
+                                 marker=dict(size=9, color=_REGIME_COL.get(r, GREY), opacity=0.6, line=dict(color="white", width=0.5)),
+                                 hovertemplate="%{x:.2f}% net<extra>" + r + "</extra>", showlegend=False))
+        fig.add_trace(go.Scatter(x=[g["gain"].mean()], y=[ypos[r]], mode="markers",
+                                 marker=dict(size=17, color=INK, symbol="diamond", line=dict(color="white", width=2)), showlegend=False,
+                                 hovertemplate=f"average {g['gain'].mean():.2f}% over {len(g)} days<extra>{r}</extra>"))
+    fig.update_yaxes(tickvals=[ypos[r] for r in order], ticktext=[f"{r} ({int((draws_gain['regime'] == r).sum())})" for r in order],
+                     range=[-0.6, len(order) - 0.4])
+    fig.update_xaxes(title="Net gain (% of unplanned delay); diamond = average")
+    return _style(fig, height=max(280, 60 * len(order) + 100), showlegend=False)
+
+
+def calibration_band(df, lam):
+    """For every forward-in-time test day: the forecast 80% band and where the real outcome landed (green = inside, red = outside)."""
+    d = df.sort_values("plan_day").copy()
+    d["x"] = pd.to_datetime(d["plan_day"])
+    inside = (d["realized"] >= d["p10"]) & (d["realized"] <= d["p90"])
+    xs, ys = [], []
+    for x, a, b in zip(d["x"], d["p10"], d["p90"]):
+        xs += [x, x, None]
+        ys += [a, b, None]
+    fig = go.Figure()
+    fig.add_hline(y=0, line_color=INK, line_width=1)
+    fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", line=dict(color="rgba(42,111,187,0.45)", width=6), name="forecast 80% band", hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=d["x"], y=d["p50"], mode="markers", marker=dict(size=6, color=BLUE, symbol="line-ew-open"), name="forecast typical",
+                             hovertemplate="%{x|%b %d}: typical %{y:.2f}%<extra></extra>"))
+    fig.add_trace(go.Scatter(x=d["x"], y=d["realized"], mode="markers", name="what actually happened",
+                             marker=dict(size=9, color=[GREEN if i else RED for i in inside], line=dict(color="white", width=1)),
+                             customdata=d["regime"], hovertemplate="%{x|%b %d} · %{customdata}<br>actual %{y:.2f}%<extra></extra>"))
+    fig.update_yaxes(title=f"Net gain at cost {lam:g} (%)")
+    fig.update_xaxes(title="Test day")
+    return _style(fig, height=380)

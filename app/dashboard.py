@@ -2,11 +2,13 @@
 
 Run from the repo root:   streamlit run app/dashboard.py
 
-Three screens, one question each:
+Four screens, one question each:
   1. The answer          - does a small, planned retiming of ORD departures pay? (reads reports/, no solving)
   2. One day, step by step - the schedule, the recommendation (with a plan download), and a replay against what happened
                             (solves the day live; needs data/processed/ord_chains.parquet, otherwise falls back to saved plans)
   3. What could go wrong - storm days and a wrong capacity estimate
+  4. Plan a future day   - pretend it is the evening before: plan from earlier months only, forecast the outcome, then reveal
+                            what actually happened (needs backtest/chrono/, see src/build_chrono_split.py)
 
 Every number is held-out: plans use training days only and are scored on each test day's realized delays. Results are
 model-based and an upper bound on coordination gains. The analyst version with every setting is app/analyst_dashboard.py.
@@ -19,9 +21,11 @@ import pandas as pd
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT_BT = Path(__file__).resolve().parent.parent / "backtest" / "chrono"
 import charts as CH  # noqa: E402
 import common as C  # noqa: E402
 import day_viewer as DV  # noqa: E402
+import forecast as FC  # noqa: E402
 
 st.set_page_config(page_title="ORD schedule retiming", layout="wide")
 
@@ -58,7 +62,7 @@ with st.sidebar.expander("Advanced settings", expanded=False):
     seed = st.selectbox("Scenario draw", list(range(10)), index=0, key="seed",
                         help="The plan uses 3 sampled training days per regime; another draw gives a slightly different plan.")
 
-tab1, tab2, tab3 = st.tabs(["1 · The answer", "2 · One day, step by step", "3 · What could go wrong"])
+tab1, tab2, tab3, tab4 = st.tabs(["1 · The answer", "2 · One day, step by step", "3 · What could go wrong", "4 · Plan a future day"])
 
 
 # ------------------------------------------------------------------ screen 1
@@ -301,12 +305,115 @@ def screen_risks():
             "- **An upper bound.** The results assume the airlines coordinate fully.")
 
 
+def future_results(res, day, outlook):
+    """Sections 1 to 3 of the Plan a future day screen for one forecast result."""
+    m, f = res["meta"], res["flights"]
+    st.markdown("## 1 · The plan")
+    n, moved = len(f), f[f["shift_min"] > 0]
+    st.markdown(f"Built from {m['n_plan_days']} sampled days between {m['train_start']} and {m['train_end']}. "
+                f"Move **{len(moved):,} of {n:,}** departures ({100 * len(moved) / max(n, 1):.0f}%), by **{moved['shift_min'].mean() if len(moved) else 0:.0f} minutes** "
+                f"on average: **{int(f['shift_min'].sum()):,} planned minutes** in total.")
+    if len(moved):
+        st.plotly_chart(CH.swim_lanes(f), use_container_width=True)
+    st.download_button("Download the retimed schedule for this day (CSV)", to_csv(f, day), file_name=f"ord_retiming_plan_{m['day']}.csv",
+                       mime="text/csv", key="future_dl")
+
+    st.markdown("## 2 · What to expect")
+    sm = FC.summarize(res["draws"], lam, outlook)
+    if sm["n"] == 0:
+        st.warning("No unseen earlier days have that weather: the few there are were used to build the plan itself. "
+                   "Choose \"No forecast\" or another outlook to see a forecast.")
+        return
+    if sm["n"] < 5:
+        st.warning(f"Only {sm['n']} earlier days match that weather, so this forecast is rough.")
+    reveal = st.checkbox("Reveal what actually happened", value=False, key=f"future_reveal_{m['day']}")
+    a = res["actual"]
+    actual = FC._gain(a["saved"], a["planned"], a["base"], lam) if reveal else None
+    e1, e2, e3, e4 = st.columns(4)
+    e1.metric("Typical net gain", f"{sm['p50']:.2f}%")
+    e2.metric("Likely range (10% to 90%)", f"{sm['p10']:.1f}% to {sm['p90']:.1f}%")
+    e3.metric("Chance the plan loses money", f"{100 * sm['p_loss']:.0f}%", help="Share of simulated days where the net gain at your cost is below zero.")
+    e4.metric("Days simulated", f"{sm['n']}")
+    st.plotly_chart(CH.forecast_hist(sm["gain"], sm["p10"], sm["p50"], sm["p90"], lam, actual), use_container_width=True)
+    st.caption(f"Each bar counts earlier days: the plan is applied to this day's schedule under that day's delays and weather. "
+               f"Shaded band = the middle 80%. {'Weather outlook applied: ' + outlook + '. ' if outlook else 'No weather information is used. '}"
+               "Green = the plan pays at your cost, red = it loses.")
+    dg = res["draws"].assign(gain=lambda d: FC._gain(d["saved"], d["planned"], d["base"], lam))
+    st.markdown("**The same simulation by weather**")
+    st.plotly_chart(CH.forecast_by_weather(dg), use_container_width=True)
+    st.caption("What the plan nets if the day turns out like each kind of earlier day (number of days in brackets). Stormy weather pulls the "
+               "outcome down. Knowing the weather helps the forecast only modestly overall (see the reliability check below), partly because there are few earlier storm days.")
+
+    if reveal:
+        st.markdown("## 3 · What actually happened")
+        pct = 100 * float((sm["gain"] < actual).mean())
+        st.markdown(f"On **{m['day']}** the weather regime was **{m['regime']}** and the plan netted **{actual:.2f}%** at your cost. "
+                    f"That is below {pct:.0f}% of the simulated days (the forecast's typical value was {sm['p50']:.2f}%).")
+        if outlook is None and m["regime"] != "calm" and pct < 30:
+            st.caption("With no weather information the forecast is climatological, so a stormy day tends to land below it. Select the weather outlook above to see the weather-specific forecast.")
+
+
+def screen_future():
+    st.markdown("### Pretend it is the evening before")
+    st.markdown("Pick a day in March or August. The planner sees **only that day's published schedule and the earlier months** "
+                "(January and February for March; June and July for August). It builds the plan, then simulates how the plan would do under "
+                "every unseen delay pattern from those earlier months. Only afterwards do you reveal what actually happened.")
+    problem = FC.chrono_problem()
+    if problem:
+        st.warning(f"This screen needs the forward-in-time inputs and the full flight data: {problem}")
+        return
+    days = FC.chrono_days()
+    test = days[days["split"] == "test"].sort_values("date")
+    labels = {f"{d:%a %b %d, %Y}": d for d in test["date"]}
+    c1, c2 = st.columns(2)
+    day = labels[c1.selectbox("Day to plan", list(labels), index=list(labels).index("Sun Mar 15, 2026") if "Sun Mar 15, 2026" in labels else 0,
+                              key="future_day")]
+    season = test.loc[test["date"] == day, "season"].iloc[0]
+    train_counts = days[(days["split"] == "train") & (days["season"] == season)]["regime"].value_counts()
+    opts = {"No forecast: any weather": None}
+    opts.update({f"{r} ({int(train_counts[r])} earlier days)": r for r in C.REGIME_ORDER if r in train_counts.index})
+    outlook = opts[c2.selectbox("Weather outlook for that day", list(opts), key="future_outlook",
+                                help="Narrows the simulation to earlier days with that weather. It shifts the forecast most for storms, but there are few earlier storm days.")]
+    key = (str(day.date()), budget, plan_lam, k, seed)
+    if st.button("Plan this day", type="primary", key="plan_btn"):
+        st.session_state["future_key"] = key
+    if st.session_state.get("future_key") != key:
+        st.info("Choose a day and press **Plan this day**. Changing the day, the amount of schedule change or the advanced settings needs a new run; "
+                "the cost slider and the weather outlook update instantly.")
+    else:
+        future_results(FC.forecast_cached(*key), day, outlook)
+
+    st.markdown("## How reliable is this kind of forecast?")
+    cal_f = ROOT_BT / "reports" / "forecast_calibration.csv"
+    if not cal_f.exists():
+        st.info("Run `python src/forecast_calibration.py` to score the forecast on all 62 forward-in-time test days.")
+        return
+    cal = pd.read_csv(cal_f)
+    sl = 0.5 if lam < 0.75 else 1.0
+    cal = cal[cal["score_lam"] == sl]
+    inside = ((cal["realized"] >= cal["p10"]) & (cal["realized"] <= cal["p90"])).mean()
+    inside_r = ((cal["realized"] >= cal["p10_reg"]) & (cal["realized"] <= cal["p90_reg"])).mean()
+    st.plotly_chart(CH.calibration_band(cal, sl), use_container_width=True)
+    ins = (cal["realized"] >= cal["p10"]) & (cal["realized"] <= cal["p90"])
+    calm, storm = cal["regime"] == "calm", cal["regime"] == "thunderstorm"
+    bias = (cal["p50"] - cal["realized"]).mean()
+    st.caption(f"Every March and August test day, planned from the earlier months only (budget 2, shown for cost {sl:g}). "
+               f"The real outcome fell inside the 80% band on **{100 * inside:.0f}%** of days with no weather information ({100 * inside_r:.0f}% "
+               f"when the day's weather regime was known in advance), so the band is a little too narrow. By weather: **{100 * ins[calm].mean():.0f}%** "
+               f"inside on calm days ({int(calm.sum())}) but only **{100 * ins[storm].mean():.0f}%** on thunderstorm days ({int(storm.sum())}). "
+               f"On average the typical forecast is {bias:+.2f} points above the real outcome, so treat it as slightly optimistic"
+               + (", and more so at equal cost, where the gains are small and the forecast is clearly too high." if sl >= 1.0 else ".")
+               + " It is one split of one year, and the schedule and aircraft rotations are taken from the day itself, which a real planner would only know approximately.")
+
+
 with tab1:
     screen_answer()
 with tab2:
     screen_day()
 with tab3:
     screen_risks()
+with tab4:
+    screen_future()
 
 with st.expander("Terms"):
     st.markdown(

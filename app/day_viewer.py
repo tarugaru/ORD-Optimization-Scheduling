@@ -40,9 +40,9 @@ def data_problem():
 
 
 @st.cache_resource(show_spinner="Loading flight data (this takes a while the first time)...")
-def load_context():
+def load_context(root=str(ROOT)):
+    """Load flights, split, weights, capacity and minimum turnarounds from <root>/data/processed (default: the repo)."""
     import run_experiment as rx
-    root = str(ROOT)
     day_index = rx.load_day_index(root)
     weights = rx.load_weights(root)
     legs = rx.prep_legs(rx.load_chains(root), rx.load_min_turn(root))
