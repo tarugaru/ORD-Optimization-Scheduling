@@ -5,3 +5,5 @@ scipy>=1.6        # HiGHS via scipy.optimize.linprog (1.15.3 used)
 pyarrow>=26       # the committed plan files in reports/plans/ were written with 26.0.1; 19.0.0 cannot read them
 matplotlib>=3.10
 jupyter
+streamlit>=1.40   # the dashboard in app/ (1.45.1 tested)
+plotly>=5.24       # dashboard charts (5.24.1 tested)

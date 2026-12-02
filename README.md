@@ -63,7 +63,7 @@ Retiming helps a little, mostly by moving a minority of morning flights later, a
 
 ## Requirements
 
-- **Python 3.13** (the Anaconda base was used) with `pandas`, `numpy`, `scipy` (1.6 or later, for HiGHS), `pyarrow`, `matplotlib` and `jupyter`. Versions used: pandas 2.2.3, numpy 2.1.3, scipy 1.15.3, matplotlib 3.10.0.
+- **Python 3.13** (the Anaconda base was used) with `pandas`, `numpy`, `scipy` (1.6 or later, for HiGHS), `pyarrow`, `matplotlib` and `jupyter`; the dashboard also needs `streamlit` and `plotly`. Versions used: pandas 2.2.3, numpy 2.1.3, scipy 1.15.3, matplotlib 3.10.0, streamlit 1.45.1, plotly 5.24.1.
 - **`pyarrow` 26 or later.** The files in `reports/plans/` were written with pyarrow 26.0.1; older versions (19.0.0 was tested) fail to read them with `OSError: Repetition level histogram size mismatch`. Upgrade with `python -m pip install -U pyarrow`.
 - **Git LFS** for the raw flight CSVs and `ord_chains.parquet`: run `git lfs install` before cloning, and `git lfs pull` if the files arrive as small text pointers.
 - `pip install -r requirements.txt` installs the Python packages (it pins the pyarrow minimum).
@@ -120,6 +120,21 @@ notebooks/decision_support.ipynb             # findings, a one-day rerun with yo
 
 The raw flight CSVs and `ord_chains.parquet` are stored with Git LFS (see Requirements).
 
+### Dashboard
+
+A local Streamlit app for exploring the results. It is not hosted; run it from the repo root:
+
+```bash
+streamlit run app/dashboard.py
+```
+
+It has two views, chosen in the sidebar:
+
+- **Price of slack** reads the saved results in `reports/` only (no solving, no large data). It shows delay saved and net gain against planned minutes with 95% intervals, how the answer depends on the cost of a planned minute (a lam slider that re-scores the same plans, with each plan's break-even lam), results by weather regime, and the other checks. Controls: 46 or all 48 test days, shift limit, capacity case, which lam the plans were built for, and the budget.
+- **Day viewer** solves and scores one held-out test day live (about a second per solve once the data is loaded, which takes a few seconds). It shows which flights move, by hour and carrier, departures against capacity before and after, unplanned delay by hour with and without the plan, and where the saving lands. Controls cover the day (including the two skipped storm days), budget, lam, shift limit, plan versus real capacity, fairness cap, regime-aware scenarios and the scenario draw (random seed). It needs `data/processed/ord_chains.parquet` (Git LFS) and pyarrow 26 or later; if they are missing it says so and the Price of slack view still works.
+
+Notes for the Day viewer: the per-leg delays behind the hourly charts come from a forward pass written from `docs/MODEL_RULES_for_simulator.md`, and the app checks it against the model's own scorer on every solve and shows the result (it matched exactly in testing). Plans use 3 sampled training days per regime, so a single day's numbers move a little with the scenario draw (for example 2026-01-01's net gain ranged from 2.07% to 2.32% over ten draws). Seed 0 reproduces the committed result for the first day of a run; other days in `reports/` used one shared random stream and can differ slightly. The app was tested with Streamlit's test harness, not in a browser.
+
 ## Layout
 
 ```
@@ -138,6 +153,10 @@ The raw flight CSVs and `ord_chains.parquet` are stored with Git LFS (see Requir
 ├── tests/
 │   ├── test_ord_model.py               four sanity tests on small hand-made cases
 │   └── make_synthetic.py               fake data with the README schema, to test the plumbing only
+├── app/
+│   ├── dashboard.py                    Streamlit dashboard: the Price of slack view (reads reports/)
+│   └── day_viewer.py                   the Day viewer: solves and scores one test day live
+├── requirements.txt                    Python packages
 ├── data/
 │   ├── raw/                            inputs, never modified
 │   │   ├── flights/On_Time_Marketing_Carrier_On_Time_Performance_2026_{1,2,3,6,7,8}.csv   raw BTS flights
